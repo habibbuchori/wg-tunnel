@@ -13,7 +13,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/wg-panel ./cmd/wg-panel
+RUN CGO_ENABLED=0 GOOS=linux GOGC=50 GOMEMLIMIT=384MiB go build -p 1 -v -trimpath -ldflags="-s -w" -o /out/wg-panel ./cmd/wg-panel
 
 # Stage 3: Minimal Hardened Runtime
 FROM docker.io/library/alpine:3.21
