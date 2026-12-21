@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Download, QrCode, Terminal, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Download, QrCode, Terminal, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
   generateMikroTikFullScript,
   generateMikroTikIncrementalPeerScript,
+  generateMikroTikPeersSyncScript,
 } from '../generators/mikrotik';
 import {
   generateLinuxServerConf,
@@ -12,7 +13,7 @@ import {
 import { computeNodePeerLinks } from '../generators/networkUtils';
 import type { NodeItem, VaultData } from '../types/vault';
 
-type ExportTab = 'mikrotik_full' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
+type ExportTab = 'mikrotik_full' | 'mikrotik_sync' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
 
 interface ConfigExportModalProps {
   node: NodeItem | null;
@@ -30,6 +31,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
 
   const [tab, setTab] = useState<ExportTab>(defaultTab);
   const [ifaceName, setIfaceName] = useState('');
+  const [idempotent, setIdempotent] = useState(true);
   const [includeFirewall, setIncludeFirewall] = useState(true);
   const [includeMasquerade, setIncludeMasquerade] = useState(false);
   const [enableLinuxForward, setEnableLinuxForward] = useState(true);
@@ -62,12 +64,19 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
           interfaceName: ifaceName,
           includeFirewall,
           includeMasquerade,
+          idempotent,
+        });
+      case 'mikrotik_sync':
+        return generateMikroTikPeersSyncScript(node, vault, {
+          interfaceName: ifaceName,
+          idempotent,
         });
       case 'mikrotik_inc': {
         const tun = links.find((l) => l.tunnel.id === selectedTunnelId)?.tunnel ?? links[0]?.tunnel;
         if (!tun) return '# Belum ada tunnel terhubung ke node ini.';
         return generateMikroTikIncrementalPeerScript(node, tun, vault, {
           interfaceName: ifaceName,
+          idempotent,
         });
       }
       case 'client_conf':
@@ -83,6 +92,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
     vault,
     tab,
     ifaceName,
+    idempotent,
     includeFirewall,
     includeMasquerade,
     selectedTunnelId,
@@ -113,7 +123,9 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
 
   const fileExt = tab.startsWith('mikrotik') ? 'rsc' : 'conf';
   const safeName = node.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
-  const fileName = `${safeName}-${tab === 'mikrotik_inc' ? 'add-peer' : 'wg'}.${fileExt}`;
+  const suffix =
+    tab === 'mikrotik_inc' ? 'add-peer' : tab === 'mikrotik_sync' ? 'sync-peers' : 'wg';
+  const fileName = `${safeName}-${suffix}.${fileExt}`;
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(content);
@@ -157,11 +169,21 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
           </button>
         </div>
 
+        {links.length === 0 && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              <strong>Node ini belum memiliki tunnel/peer!</strong> Hubungkan node ini lewat menu <strong>Tunnels & Blind Relay</strong> terlebih dahulu (atau aktifkan opsi auto-hubungkan saat menambah Cabang/Client) agar Anda tidak perlu copy ulang script 2 kali.
+            </span>
+          </div>
+        )}
+
         {/* Tabs */}
         <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3 mb-4">
           {(
             [
               ['mikrotik_full', 'MikroTik Full (.rsc)'],
+              ['mikrotik_sync', 'MikroTik Sync Semua Peer'],
               ['mikrotik_inc', 'MikroTik Tambah 1 Peer'],
               ['client_conf', 'WireGuard Client (.conf + QR)'],
               ['linux_server', 'Linux Server (wg0.conf)'],
@@ -194,7 +216,16 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
                 className="w-32 px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono text-slate-100"
               />
             </label>
-            {tab === 'mikrotik_full' ? (
+            <label className="flex items-center gap-1.5 text-emerald-300 cursor-pointer" title="Cek apakah interface/peer sudah ada sebelum add, otomatis set/update tanpa duplikat">
+              <input
+                type="checkbox"
+                checked={idempotent}
+                onChange={(e) => setIdempotent(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              Mode Idempotent (Aman Paste Ulang)
+            </label>
+            {tab === 'mikrotik_full' && (
               <>
                 <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
                   <input
@@ -203,7 +234,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
                     onChange={(e) => setIncludeFirewall(e.target.checked)}
                     className="accent-emerald-500"
                   />
-                  Sertakan Firewall Forward
+                  Firewall (Input + Forward)
                 </label>
                 <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
                   <input
@@ -212,10 +243,11 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
                     onChange={(e) => setIncludeMasquerade(e.target.checked)}
                     className="accent-emerald-500"
                   />
-                  Sertakan NAT Masquerade
+                  NAT Masquerade
                 </label>
               </>
-            ) : (
+            )}
+            {tab === 'mikrotik_inc' && (
               <label className="flex items-center gap-2 text-slate-300">
                 Pilih Peer:
                 <select

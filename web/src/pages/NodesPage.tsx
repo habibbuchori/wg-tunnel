@@ -11,9 +11,11 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { generatePresharedKey } from '../crypto/wireguardKeys';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
-import { NodeModal } from '../components/NodeModal';
+import { NodeModal, type AutoConnectHubOptions } from '../components/NodeModal';
+import { TunnelConfigModal } from '../components/TunnelConfigModal';
 import { evaluateNodeStatus, formatRelativeTime } from '../generators/connectionStatus';
 import { formatBytes } from '../generators/networkUtils';
 import type { NodeItem, NodeRole, TunnelItem } from '../types/vault';
@@ -30,6 +32,7 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
   const [editingNode, setEditingNode] = useState<NodeItem | null>(null);
   const [deletingNode, setDeletingNode] = useState<NodeItem | null>(null);
   const [probeContext, setProbeContext] = useState<{ tunnels: TunnelItem[]; initialId: string } | null>(null);
+  const [quickTunnelConfig, setQuickTunnelConfig] = useState<TunnelItem | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -50,17 +53,54 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
 
   if (!vault) return null;
 
-  const handleSaveNode = async (node: NodeItem) => {
+  const handleSaveNode = async (node: NodeItem, autoConnect?: AutoConnectHubOptions) => {
     setBannerError(null);
-    await saveVault((draft) => {
-      const idx = draft.nodes.findIndex((n) => n.id === node.id);
-      if (idx >= 0) {
-        draft.nodes[idx] = node;
-      } else {
+    if (!autoConnect) {
+      await saveVault((draft) => {
+        const idx = draft.nodes.findIndex((n) => n.id === node.id);
+        if (idx >= 0) {
+          draft.nodes[idx] = node;
+        } else {
+          draft.nodes.push(node);
+        }
+        return draft;
+      });
+      return;
+    }
+
+    // 1-step atomic flow: allocate VPS Blind UDP Relay + save node & tunnel together + open Dual-Side Config!
+    const createdRelay = await apiClient.createRelay({ enabled: true });
+    const newTunnel: TunnelItem = {
+      id: crypto.randomUUID(),
+      relayId: createdRelay.id,
+      nodeAId: autoConnect.hubId,
+      nodeBId: node.id,
+      portA: createdRelay.portA,
+      portB: createdRelay.portB,
+      presharedKey: generatePresharedKey(),
+      allowALanToB: autoConnect.allowHubLan,
+      allowBLanToA: autoConnect.allowNodeLan,
+      allowSpokeRoutingViaA: autoConnect.allowSpokeRouting,
+      customAllowedAtoB: [],
+      customAllowedBtoA: [],
+      keepalive: vault.settings.defaultKeepalive || 25,
+      enabled: true,
+      description: `Auto-tunnel ke ${node.name}`,
+      createdAt: new Date().toISOString(),
+    };
+
+    try {
+      await saveVault((draft) => {
         draft.nodes.push(node);
-      }
-      return draft;
-    });
+        draft.tunnels.push(newTunnel);
+        return draft;
+      });
+      await refreshRelays();
+      setQuickTunnelConfig(newTunnel);
+    } catch (err) {
+      await apiClient.deleteRelay(createdRelay.id).catch(() => {});
+      throw err;
+    }
   };
 
   const handleDeleteConfirm = async () => {
@@ -344,6 +384,12 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
           onRefreshRelays={refreshRelays}
         />
       )}
+
+      <TunnelConfigModal
+        tunnel={quickTunnelConfig}
+        vault={vault}
+        onClose={() => setQuickTunnelConfig(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deletingNode)}

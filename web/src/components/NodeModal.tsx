@@ -1,15 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, RefreshCw, X } from 'lucide-react';
+import { Cable, KeyRound, RefreshCw, X } from 'lucide-react';
 import { derivePublicKey, generateWireGuardKeypair, isValidWireGuardKey } from '../crypto/wireguardKeys';
 import { allocateNextTunnelIp, isValidIPv4, isValidIPv4CIDR } from '../generators/networkUtils';
 import type { NodeItem, NodePlatform, NodeRole, VaultData } from '../types/vault';
+
+export interface AutoConnectHubOptions {
+  hubId: string;
+  allowHubLan: boolean;
+  allowNodeLan: boolean;
+  allowSpokeRouting: boolean;
+}
 
 interface NodeModalProps {
   open: boolean;
   editingNode: NodeItem | null;
   vault: VaultData;
   onClose: () => void;
-  onSave: (node: NodeItem) => Promise<void>;
+  onSave: (node: NodeItem, autoConnect?: AutoConnectHubOptions) => Promise<void>;
 }
 
 export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeModalProps) {
@@ -23,6 +30,15 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
   const [privateKey, setPrivateKey] = useState('');
   const [publicKey, setPublicKey] = useState('');
   const [notes, setNotes] = useState('');
+
+  // 1-step auto-connect to Hub when creating a new branch/client
+  const hubs = vault.nodes.filter((n) => n.role === 'hub');
+  const [autoConnectEnabled, setAutoConnectEnabled] = useState(true);
+  const [selectedHubId, setSelectedHubId] = useState('');
+  const [allowHubLan, setAllowHubLan] = useState(true);
+  const [allowNodeLan, setAllowNodeLan] = useState(true);
+  const [allowSpokeRouting, setAllowSpokeRouting] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -40,12 +56,14 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       setPrivateKey(editingNode.privateKey || '');
       setPublicKey(editingNode.publicKey);
       setNotes(editingNode.notes || '');
+      setAutoConnectEnabled(false);
     } else {
       const kp = generateWireGuardKeypair();
-      const hasHub = vault.nodes.some((n) => n.role === 'hub');
+      const firstHub = vault.nodes.find((n) => n.role === 'hub');
+      const nextRole: NodeRole = firstHub ? 'branch' : 'hub';
       setName('');
-      setRole(hasHub ? 'branch' : 'hub');
-      setPlatform(hasHub ? 'mikrotik_v7' : 'mikrotik_v7');
+      setRole(nextRole);
+      setPlatform('mikrotik_v7');
       setTunnelIp(allocateNextTunnelIp(vault.settings.vpnCidr, vault.nodes));
       setLanSubnetsRaw('');
       setListenPort(51820);
@@ -53,10 +71,17 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       setPrivateKey(kp.privateKey);
       setPublicKey(kp.publicKey);
       setNotes('');
+      setAutoConnectEnabled(Boolean(firstHub));
+      setSelectedHubId(firstHub?.id ?? '');
+      setAllowHubLan(true);
+      setAllowNodeLan(nextRole === 'branch');
+      setAllowSpokeRouting(nextRole === 'branch');
     }
   }, [open, editingNode, vault]);
 
   if (!open) return null;
+
+  const canAutoConnect = !editingNode && role !== 'hub' && hubs.length > 0;
 
   const handleRegenerateKeys = () => {
     const kp = generateWireGuardKeypair();
@@ -135,9 +160,19 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       createdAt: editingNode?.createdAt ?? new Date().toISOString(),
     };
 
+    const autoConn: AutoConnectHubOptions | undefined =
+      canAutoConnect && autoConnectEnabled && (selectedHubId || hubs[0]?.id)
+        ? {
+            hubId: selectedHubId || hubs[0].id,
+            allowHubLan,
+            allowNodeLan,
+            allowSpokeRouting,
+          }
+        : undefined;
+
     setSubmitting(true);
     try {
-      await onSave(node);
+      await onSave(node, autoConn);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menyimpan node.');
@@ -194,8 +229,15 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 onChange={(e) => {
                   const r = e.target.value as NodeRole;
                   setRole(r);
-                  if (r === 'client') setPlatform('wg_client');
-                  else if (r === 'branch') setPlatform('mikrotik_v7');
+                  if (r === 'client') {
+                    setPlatform('wg_client');
+                    setAllowNodeLan(false);
+                    setAllowSpokeRouting(false);
+                  } else if (r === 'branch') {
+                    setPlatform('mikrotik_v7');
+                    setAllowNodeLan(true);
+                    setAllowSpokeRouting(true);
+                  }
                 }}
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
               >
@@ -257,6 +299,72 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
+
+          {/* 1-Step Auto-Connect to Hub */}
+          {canAutoConnect && (
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2.5">
+              <label className="flex items-center gap-2 text-xs font-semibold text-emerald-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoConnectEnabled}
+                  onChange={(e) => setAutoConnectEnabled(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <Cable className="w-4 h-4" />
+                Langsung hubungkan ke Pusat & tampilkan Config Kedua Sisi (1 Langkah)
+              </label>
+
+              {autoConnectEnabled && (
+                <div className="space-y-2 pl-6 text-xs text-slate-300">
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-400">Hub Tujuan:</span>
+                    <select
+                      value={selectedHubId || hubs[0]?.id || ''}
+                      onChange={(e) => setSelectedHubId(e.target.value)}
+                      className="flex-1 px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                    >
+                      {hubs.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name} ({h.tunnelIp})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowHubLan}
+                      onChange={(e) => setAllowHubLan(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    Izinkan node baru mengakses subnet LAN Pusat
+                  </label>
+                  {role === 'branch' && (
+                    <>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowNodeLan}
+                          onChange={(e) => setAllowNodeLan(e.target.checked)}
+                          className="accent-emerald-500"
+                        />
+                        Izinkan Pusat mengakses subnet LAN cabang ini
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={allowSpokeRouting}
+                          onChange={(e) => setAllowSpokeRouting(e.target.checked)}
+                          className="accent-emerald-500"
+                        />
+                        Aktifkan Inter-Branch Routing via Hub
+                      </label>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Local X25519 Keypair Section */}
           <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
@@ -336,7 +444,13 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               disabled={submitting}
               className="px-5 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
             >
-              {submitting ? 'Menyimpan...' : editingNode ? 'Simpan Perubahan' : 'Tambah Node'}
+              {submitting
+                ? 'Menyimpan...'
+                : editingNode
+                ? 'Simpan Perubahan'
+                : canAutoConnect && autoConnectEnabled
+                ? 'Tambah Node & Buat Tunnel'
+                : 'Tambah Node'}
             </button>
           </div>
         </form>

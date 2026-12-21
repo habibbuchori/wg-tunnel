@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { RelayInfo, RelayStats, VaultData } from '../types/vault';
-import { generateMikroTikFullScript, generateMikroTikIncrementalPeerScript } from './mikrotik';
+import {
+  generateMikroTikFullScript,
+  generateMikroTikIncrementalPeerScript,
+  generateMikroTikPeersSyncScript,
+} from './mikrotik';
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
 import { allocateNextTunnelIp } from './networkUtils';
 import { evaluateNodeStatus, evaluateTunnelDiagnosis } from './connectionStatus';
@@ -129,19 +133,34 @@ const sampleVault: VaultData = {
 };
 
 describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
-  it('generates full MikroTik RouterOS v7 script for Hub with all peers & LAN routes', () => {
+  it('generates idempotent full MikroTik RouterOS v7 script by default and plain mode when requested', () => {
     const script = generateMikroTikFullScript(sampleVault.nodes[0], sampleVault, {
       includeFirewall: true,
     });
+    expect(script).toContain(':if ([:len [/interface/wireguard/find name="wg-pusat"]] = 0) do={');
     expect(script).toContain('/interface/wireguard/add name="wg-pusat"');
+    expect(script).toContain('/interface/wireguard/set [/interface/wireguard/find name="wg-pusat"]');
     expect(script).toContain('private-key="HUB_PRIV_KEY_BASE64_BBBBBBBBBBBBBBBBBBBBBB="');
     expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40000');
     expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40001');
     expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40002');
+    expect(script).toContain('/interface/wireguard/peers/set [/interface/wireguard/peers/find interface="wg-pusat"');
     expect(script).toContain('/ip/route/add dst-address=192.168.10.0/24 gateway="wg-pusat"');
     expect(script).toContain('/ip/route/add dst-address=192.168.20.0/24 gateway="wg-pusat"');
     expect(script).toContain('/ip/firewall/filter/add chain=input in-interface="wg-pusat" action=accept');
     expect(script).toContain('/ip/firewall/filter/add chain=forward');
+
+    const plain = generateMikroTikFullScript(sampleVault.nodes[0], sampleVault, {
+      idempotent: false,
+    });
+    expect(plain).not.toContain(':if ([:len');
+    expect(plain).toContain('/interface/wireguard/add name="wg-pusat"');
+
+    const syncAll = generateMikroTikPeersSyncScript(sampleVault.nodes[0], sampleVault);
+    expect(syncAll).not.toContain('/interface/wireguard/add');
+    expect(syncAll).toContain('endpoint-port=40000');
+    expect(syncAll).toContain('endpoint-port=40001');
+    expect(syncAll).toContain('endpoint-port=40002');
   });
 
   it('propagates inter-spoke LAN routes for Cabang & uses placeholder when private key not stored', () => {

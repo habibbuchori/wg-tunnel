@@ -8,12 +8,14 @@ import {
   Plus,
   Power,
   RefreshCw,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
+import { TunnelConfigModal } from '../components/TunnelConfigModal';
 import { TunnelModal, type TunnelFormInput } from '../components/TunnelModal';
 import {
   evaluateTunnelDiagnosis,
@@ -29,6 +31,7 @@ export function TunnelsPage() {
   const [editingTunnel, setEditingTunnel] = useState<TunnelItem | null>(null);
   const [deletingTunnel, setDeletingTunnel] = useState<TunnelItem | null>(null);
   const [probingTunnel, setProbingTunnel] = useState<TunnelItem | null>(null);
+  const [configTunnel, setConfigTunnel] = useState<TunnelItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,29 +71,31 @@ export function TunnelsPage() {
     });
 
     // 2. Store tunnel metadata & PSK inside client-side E2EE Vault
+    const createdTunnel: TunnelItem = {
+      id: crypto.randomUUID(),
+      relayId: createdRelay.id,
+      nodeAId: input.nodeAId,
+      nodeBId: input.nodeBId,
+      portA: createdRelay.portA,
+      portB: createdRelay.portB,
+      presharedKey: input.presharedKey,
+      allowALanToB: input.allowALanToB,
+      allowBLanToA: input.allowBLanToA,
+      allowSpokeRoutingViaA: input.allowSpokeRoutingViaA,
+      customAllowedAtoB: input.customAllowedAtoB,
+      customAllowedBtoA: input.customAllowedBtoA,
+      keepalive: input.keepalive,
+      enabled: true,
+      description: input.description,
+      createdAt: new Date().toISOString(),
+    };
     try {
       await saveVault((draft) => {
-        draft.tunnels.push({
-          id: crypto.randomUUID(),
-          relayId: createdRelay.id,
-          nodeAId: input.nodeAId,
-          nodeBId: input.nodeBId,
-          portA: createdRelay.portA,
-          portB: createdRelay.portB,
-          presharedKey: input.presharedKey,
-          allowALanToB: input.allowALanToB,
-          allowBLanToA: input.allowBLanToA,
-          allowSpokeRoutingViaA: input.allowSpokeRoutingViaA,
-          customAllowedAtoB: input.customAllowedAtoB,
-          customAllowedBtoA: input.customAllowedBtoA,
-          keepalive: input.keepalive,
-          enabled: true,
-          description: input.description,
-          createdAt: new Date().toISOString(),
-        });
+        draft.tunnels.push(createdTunnel);
         return draft;
       });
       await refreshRelays();
+      setConfigTunnel(createdTunnel);
     } catch (err) {
       // Rollback relay allocation if vault save failed
       await apiClient.deleteRelay(createdRelay.id).catch(() => {});
@@ -322,6 +327,14 @@ export function TunnelsPage() {
                 <div className="flex lg:flex-col items-center justify-end gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => setConfigTunnel(tun)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    Config A & B
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setProbingTunnel(tun)}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
                   >
@@ -388,6 +401,12 @@ export function TunnelsPage() {
           onRefreshRelays={refreshRelays}
         />
       )}
+
+      <TunnelConfigModal
+        tunnel={configTunnel}
+        vault={vault}
+        onClose={() => setConfigTunnel(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(deletingTunnel)}
