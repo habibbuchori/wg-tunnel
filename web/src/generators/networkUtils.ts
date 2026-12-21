@@ -1,4 +1,4 @@
-import type { NodeItem, TunnelItem, VaultData } from '../types/vault';
+import type { NodeItem, RelayInfo, RelayLiveRate, TunnelItem, VaultData } from '../types/vault';
 
 export function isValidIPv4(ip: string): boolean {
   const parts = ip.trim().split('.');
@@ -171,4 +171,67 @@ export function formatBytes(bytes: number): string {
     i++;
   }
   return `${val < 10 && i > 0 ? val.toFixed(2) : val.toFixed(1)} ${units[i]}`;
+}
+
+export function formatBitrateOrBps(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '0 B/s';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  let val = bytesPerSec;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val < 10 ? val.toFixed(2) : val.toFixed(1)} ${units[i]}`;
+}
+
+/**
+ * Computes instantaneous per-relay throughput (bytes/sec) and packet deltas
+ * between two consecutive /api/relays snapshots.
+ */
+export function computeRelayRates(
+  prevMap: Map<string, RelayInfo>,
+  nextRelays: RelayInfo[],
+  dtSeconds: number,
+): Record<string, RelayLiveRate> {
+  const safeDt = Math.max(0.5, dtSeconds);
+  const out: Record<string, RelayLiveRate> = {};
+
+  for (const curr of nextRelays) {
+    const prev = prevMap.get(curr.id);
+    if (!prev) {
+      out[curr.id] = {
+        aToBBps: 0,
+        bToABps: 0,
+        totalBps: 0,
+        deltaBytesA: 0,
+        deltaBytesB: 0,
+        deltaPackets: 0,
+        flowingAtoB: false,
+        flowingBtoA: false,
+      };
+      continue;
+    }
+
+    const dA = Math.max(0, curr.stats.sideARxBytes - prev.stats.sideARxBytes);
+    const dB = Math.max(0, curr.stats.sideBRxBytes - prev.stats.sideBRxBytes);
+    const dPktA = Math.max(0, curr.stats.sideAPackets - prev.stats.sideAPackets);
+    const dPktB = Math.max(0, curr.stats.sideBPackets - prev.stats.sideBPackets);
+
+    const aToBBps = dA / safeDt;
+    const bToABps = dB / safeDt;
+
+    out[curr.id] = {
+      aToBBps,
+      bToABps,
+      totalBps: aToBBps + bToABps,
+      deltaBytesA: dA,
+      deltaBytesB: dB,
+      deltaPackets: dPktA + dPktB,
+      flowingAtoB: dA > 0 || dPktA > 0,
+      flowingBtoA: dB > 0 || dPktB > 0,
+    };
+  }
+  return out;
 }

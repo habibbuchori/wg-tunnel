@@ -1,14 +1,20 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError, apiClient, getRuntimeMeta, type RuntimeMeta } from '../api/client';
 import { decryptVault, DEFAULT_KDF_ITERATIONS, encryptVault } from '../crypto/vaultCrypto';
+import { computeRelayRates } from '../generators/networkUtils';
 import type {
   EncryptedVaultPayload,
   RelayInfo,
+  RelayLiveRate,
   ServerStatus,
+  TrafficActivityEvent,
+  TrafficHistoryPoint,
   VaultData,
 } from '../types/vault';
 
 const AUTO_LOCK_MS = 15 * 60 * 1000; // 15 minutes inactivity auto-lock
+const MAX_HISTORY_POINTS = 30; // ~60 seconds at 2s interval
+const MAX_TRAFFIC_EVENTS = 50;
 
 interface AppContextValue {
   loading: boolean;
@@ -24,6 +30,10 @@ interface AppContextValue {
   vaultLocked: boolean;
   savingVault: boolean;
   relays: RelayInfo[];
+  liveRates: Record<string, RelayLiveRate>;
+  trafficHistory: TrafficHistoryPoint[];
+  trafficEvents: TrafficActivityEvent[];
+  clearTrafficEvents: () => void;
   portRange: { min: number; max: number };
 
   unlockVault: (passphrase: string) => Promise<void>;
@@ -53,20 +63,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   } | null>(null);
   const [savingVault, setSavingVault] = useState(false);
   const [relays, setRelays] = useState<RelayInfo[]>([]);
+  const [liveRates, setLiveRates] = useState<Record<string, RelayLiveRate>>({});
+  const [trafficHistory, setTrafficHistory] = useState<TrafficHistoryPoint[]>([]);
+  const [trafficEvents, setTrafficEvents] = useState<TrafficActivityEvent[]>([]);
   const [portRange, setPortRange] = useState<{ min: number; max: number }>({ min: 40000, max: 49999 });
 
-  // Master passphrase lives ONLY in volatile React ref (never localStorage/sessionStorage/cookies)
+  // Master passphrase & live telemetry baselines live ONLY in volatile React refs
   const passphraseRef = useRef<string | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+  const prevRelaysRef = useRef<Map<string, RelayInfo>>(new Map());
+  const prevPollAtRef = useRef<number>(0);
   const runtime = getRuntimeMeta();
 
   const clearError = useCallback(() => setError(null), []);
+  const clearTrafficEvents = useCallback(() => setTrafficEvents([]), []);
 
   const lockVault = useCallback(() => {
     passphraseRef.current = null;
+    prevRelaysRef.current = new Map();
+    prevPollAtRef.current = 0;
     setVault(null);
     setVaultMeta(null);
     setRelays([]);
+    setLiveRates({});
+    setTrafficHistory([]);
+    setTrafficEvents([]);
   }, []);
 
   const refreshStatus = useCallback(async () => {
@@ -90,6 +111,87 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const refreshRelays = useCallback(async () => {
     try {
       const resp = await apiClient.listRelays();
+      const nowMs = Date.now();
+      const dtSec = prevPollAtRef.current > 0 ? (nowMs - prevPollAtRef.current) / 1000 : 2;
+      const prevMap = prevRelaysRef.current;
+
+      const rates = computeRelayRates(prevMap, resp.relays, dtSec);
+      setLiveRates(rates);
+
+      let sumAtoB = 0;
+      let sumBtoA = 0;
+      let activeCount = 0;
+      const newEvents: TrafficActivityEvent[] = [];
+      const nowIso = new Date(nowMs).toISOString();
+
+      for (const r of resp.relays) {
+        const rate = rates[r.id];
+        if (rate) {
+          sumAtoB += rate.aToBBps;
+          sumBtoA += rate.bToABps;
+        }
+        if (r.enabled && r.stats.diagnosis === 'CONNECTED_E2EE') {
+          activeCount++;
+        }
+
+        const prev = prevMap.get(r.id);
+        const totalBytes = r.stats.sideARxBytes + r.stats.sideBRxBytes;
+        if (prev) {
+          if (prev.stats.diagnosis !== 'CONNECTED_E2EE' && r.stats.diagnosis === 'CONNECTED_E2EE') {
+            newEvents.push({
+              id: `${nowMs}-conn-${r.id}`,
+              timeIso: nowIso,
+              relayId: r.id,
+              kind: 'connected',
+              deltaBytes: (rate?.deltaBytesA ?? 0) + (rate?.deltaBytesB ?? 0),
+              deltaPackets: rate?.deltaPackets ?? 0,
+              totalBytes,
+              rttMs: r.stats.handshakeRttMs >= 0 ? r.stats.handshakeRttMs : undefined,
+            });
+          } else if (r.stats.handshakeCount > prev.stats.handshakeCount) {
+            newEvents.push({
+              id: `${nowMs}-hs-${r.id}`,
+              timeIso: nowIso,
+              relayId: r.id,
+              kind: 'handshake',
+              deltaBytes: (rate?.deltaBytesA ?? 0) + (rate?.deltaBytesB ?? 0),
+              deltaPackets: rate?.deltaPackets ?? 0,
+              totalBytes,
+              rttMs: r.stats.handshakeRttMs >= 0 ? r.stats.handshakeRttMs : undefined,
+            });
+          } else if (rate && (rate.deltaBytesA > 0 || rate.deltaBytesB > 0)) {
+            newEvents.push({
+              id: `${nowMs}-tx-${r.id}`,
+              timeIso: nowIso,
+              relayId: r.id,
+              kind: 'traffic',
+              deltaBytes: rate.deltaBytesA + rate.deltaBytesB,
+              deltaPackets: rate.deltaPackets,
+              totalBytes,
+            });
+          }
+        }
+      }
+
+      if (prevPollAtRef.current > 0) {
+        setTrafficHistory((hist) => [
+          ...hist.slice(-(MAX_HISTORY_POINTS - 1)),
+          {
+            ts: nowMs,
+            totalBps: sumAtoB + sumBtoA,
+            aToBBps: sumAtoB,
+            bToABps: sumBtoA,
+            activeTunnels: activeCount,
+          },
+        ]);
+      }
+
+      if (newEvents.length > 0) {
+        setTrafficEvents((existing) => [...newEvents, ...existing].slice(0, MAX_TRAFFIC_EVENTS));
+      }
+
+      prevRelaysRef.current = new Map(resp.relays.map((r) => [r.id, r]));
+      prevPollAtRef.current = nowMs;
       setRelays(resp.relays);
       setPortRange(resp.portRange);
     } catch (err) {
@@ -108,13 +210,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     })();
   }, [refreshStatus]);
 
-  // Poll live Blind UDP Relay telemetry every 5s while unlocked
+  // Poll live Blind UDP Relay telemetry every 2s while unlocked for smooth traffic animations
   useEffect(() => {
     if (!vault || !status?.authenticated) return;
     void refreshRelays();
     const timer = window.setInterval(() => {
       void refreshRelays();
-    }, 5000);
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [vault, status?.authenticated, refreshRelays]);
 
@@ -315,6 +417,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vaultLocked: Boolean(status?.authenticated && !vault),
         savingVault,
         relays,
+        liveRates,
+        trafficHistory,
+        trafficEvents,
+        clearTrafficEvents,
         portRange,
         unlockVault,
         lockVault,

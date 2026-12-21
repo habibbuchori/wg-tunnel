@@ -109,6 +109,36 @@ export interface RelayProbeResult {
   stats: RelayStats;
 }
 
+export interface RelayLiveRate {
+  aToBBps: number;
+  bToABps: number;
+  totalBps: number;
+  deltaBytesA: number;
+  deltaBytesB: number;
+  deltaPackets: number;
+  flowingAtoB: boolean;
+  flowingBtoA: boolean;
+}
+
+export interface TrafficHistoryPoint {
+  ts: number;
+  totalBps: number;
+  aToBBps: number;
+  bToABps: number;
+  activeTunnels: number;
+}
+
+export interface TrafficActivityEvent {
+  id: string;
+  timeIso: string;
+  relayId: string;
+  kind: 'handshake' | 'traffic' | 'connected';
+  deltaBytes: number;
+  deltaPackets: number;
+  totalBytes: number;
+  rttMs?: number;
+}
+
 export interface RelayInfo {
   id: string;
   portA: number;

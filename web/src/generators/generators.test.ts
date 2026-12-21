@@ -6,7 +6,7 @@ import {
   generateMikroTikPeersSyncScript,
 } from './mikrotik';
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
-import { allocateNextTunnelIp } from './networkUtils';
+import { allocateNextTunnelIp, computeRelayRates, formatBitrateOrBps } from './networkUtils';
 import { evaluateNodeStatus, evaluateTunnelDiagnosis } from './connectionStatus';
 
 const sampleVault: VaultData = {
@@ -261,5 +261,35 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     const nodeSummary = evaluateNodeStatus(sampleVault.nodes[1], sampleVault, relays);
     expect(nodeSummary.state).toBe('connected');
     expect(nodeSummary.rttMs).toBe(28.4);
+
+    // Rate & delta calculation
+    const prevMap = new Map<string, RelayInfo>([
+      ['rel-1', { id: 'rel-1', portA: 40000, portB: 45000, enabled: true, maxBps: 0, createdAt: '', stats: baseStats }],
+    ]);
+    const nextRelays: RelayInfo[] = [
+      {
+        id: 'rel-1',
+        portA: 40000,
+        portB: 45000,
+        enabled: true,
+        maxBps: 0,
+        createdAt: '',
+        stats: {
+          ...baseStats,
+          sideARxBytes: baseStats.sideARxBytes + 4096,
+          sideBRxBytes: baseStats.sideBRxBytes + 2048,
+          sideAPackets: baseStats.sideAPackets + 4,
+          sideBPackets: baseStats.sideBPackets + 2,
+        },
+      },
+    ];
+    const rates = computeRelayRates(prevMap, nextRelays, 2);
+    expect(rates['rel-1'].aToBBps).toBe(2048);
+    expect(rates['rel-1'].bToABps).toBe(1024);
+    expect(rates['rel-1'].deltaPackets).toBe(6);
+    expect(rates['rel-1'].flowingAtoB).toBe(true);
+    expect(rates['rel-1'].flowingBtoA).toBe(true);
+    expect(formatBitrateOrBps(3072)).toBe('3.00 KB/s');
+    expect(formatBitrateOrBps(0)).toBe('0 B/s');
   });
 });
