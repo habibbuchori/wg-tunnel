@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest';
+import type { VaultData } from '../types/vault';
+import { generateMikroTikFullScript, generateMikroTikIncrementalPeerScript } from './mikrotik';
+import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
+import { allocateNextTunnelIp } from './networkUtils';
+
+const sampleVault: VaultData = {
+  schemaVersion: 1,
+  settings: {
+    vpsPublicHost: '203.0.113.10',
+    vpnCidr: '10.100.0.0/24',
+    defaultDns: '1.1.1.1',
+    defaultKeepalive: 25,
+  },
+  nodes: [
+    {
+      id: 'hub-1',
+      name: 'MikroTik-Pusat',
+      role: 'hub',
+      platform: 'mikrotik_v7',
+      tunnelIp: '10.100.0.1',
+      lanSubnets: ['192.168.1.0/24'],
+      listenPort: 51820,
+      publicKey: 'HUB_PUB_KEY_BASE64_AAAAAAAAAAAAAAAAAAAAAAA=',
+      privateKey: 'HUB_PRIV_KEY_BASE64_BBBBBBBBBBBBBBBBBBBBBB=',
+      storePrivateKey: true,
+      notes: '',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'branch-1',
+      name: 'MikroTik-Cabang-SBY',
+      role: 'branch',
+      platform: 'mikrotik_v7',
+      tunnelIp: '10.100.0.2',
+      lanSubnets: ['192.168.10.0/24'],
+      listenPort: 51820,
+      publicKey: 'BR1_PUB_KEY_BASE64_CCCCCCCCCCCCCCCCCCCCCCC=',
+      storePrivateKey: false,
+      notes: '',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'branch-2',
+      name: 'MikroTik-Cabang-BDG',
+      role: 'branch',
+      platform: 'mikrotik_v7',
+      tunnelIp: '10.100.0.3',
+      lanSubnets: ['192.168.20.0/24'],
+      listenPort: 51820,
+      publicKey: 'BR2_PUB_KEY_BASE64_DDDDDDDDDDDDDDDDDDDDDDD=',
+      privateKey: 'BR2_PRIV_KEY_BASE64_EEEEEEEEEEEEEEEEEEEEEE=',
+      storePrivateKey: true,
+      notes: '',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'client-1',
+      name: 'Laptop-Admin',
+      role: 'client',
+      platform: 'wg_client',
+      tunnelIp: '10.100.0.10',
+      lanSubnets: [],
+      listenPort: 51820,
+      publicKey: 'CL1_PUB_KEY_BASE64_FFFFFFFFFFFFFFFFFFFFFFF=',
+      privateKey: 'CL1_PRIV_KEY_BASE64_GGGGGGGGGGGGGGGGGGGGGG=',
+      storePrivateKey: true,
+      notes: '',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ],
+  tunnels: [
+    {
+      id: 'tun-1',
+      relayId: 'rel-1',
+      nodeAId: 'hub-1',
+      nodeBId: 'branch-1',
+      portA: 40000,
+      portB: 45000,
+      presharedKey: 'PSK1_BASE64_111111111111111111111111111111=',
+      allowALanToB: true,
+      allowBLanToA: true,
+      allowSpokeRoutingViaA: true,
+      customAllowedAtoB: [],
+      customAllowedBtoA: [],
+      keepalive: 25,
+      enabled: true,
+      description: 'Pusat ke SBY',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'tun-2',
+      relayId: 'rel-2',
+      nodeAId: 'hub-1',
+      nodeBId: 'branch-2',
+      portA: 40001,
+      portB: 45001,
+      presharedKey: 'PSK2_BASE64_222222222222222222222222222222=',
+      allowALanToB: true,
+      allowBLanToA: true,
+      allowSpokeRoutingViaA: true,
+      customAllowedAtoB: [],
+      customAllowedBtoA: [],
+      keepalive: 25,
+      enabled: true,
+      description: 'Pusat ke BDG',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'tun-3',
+      relayId: 'rel-3',
+      nodeAId: 'hub-1',
+      nodeBId: 'client-1',
+      portA: 40002,
+      portB: 45002,
+      presharedKey: 'PSK3_BASE64_333333333333333333333333333333=',
+      allowALanToB: true,
+      allowBLanToA: false,
+      allowSpokeRoutingViaA: false,
+      customAllowedAtoB: [],
+      customAllowedBtoA: [],
+      keepalive: 25,
+      enabled: true,
+      description: 'Pusat ke Laptop Admin',
+      createdAt: '2026-01-01T00:00:00Z',
+    },
+  ],
+};
+
+describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
+  it('generates full MikroTik RouterOS v7 script for Hub with all peers & LAN routes', () => {
+    const script = generateMikroTikFullScript(sampleVault.nodes[0], sampleVault, {
+      includeFirewall: true,
+    });
+    expect(script).toContain('/interface/wireguard/add name="wg-pusat"');
+    expect(script).toContain('private-key="HUB_PRIV_KEY_BASE64_BBBBBBBBBBBBBBBBBBBBBB="');
+    expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40000');
+    expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40001');
+    expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40002');
+    expect(script).toContain('/ip/route/add dst-address=192.168.10.0/24 gateway="wg-pusat"');
+    expect(script).toContain('/ip/route/add dst-address=192.168.20.0/24 gateway="wg-pusat"');
+    expect(script).toContain('/ip/firewall/filter/add chain=forward');
+  });
+
+  it('propagates inter-spoke LAN routes for Cabang & uses placeholder when private key not stored', () => {
+    const script = generateMikroTikFullScript(sampleVault.nodes[1], sampleVault);
+    expect(script).toContain('private-key="<PASTE_YOUR_PRIVATE_KEY_HERE>"');
+    expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=45000');
+    // Must include Pusat LAN (192.168.1.0/24) AND other spoke BDG LAN (192.168.20.0/24)!
+    expect(script).toContain('192.168.1.0/24');
+    expect(script).toContain('192.168.20.0/24');
+    expect(script).toContain('/ip/route/add dst-address=192.168.20.0/24 gateway="wg-cabang"');
+  });
+
+  it('generates incremental peer script for MikroTik Pusat', () => {
+    const script = generateMikroTikIncrementalPeerScript(
+      sampleVault.nodes[0],
+      sampleVault.tunnels[0],
+      sampleVault,
+    );
+    expect(script).not.toContain('/interface/wireguard/add');
+    expect(script).toContain('/interface/wireguard/peers/add interface="wg-pusat"');
+    expect(script).toContain('endpoint-port=40000');
+    expect(script).toContain('/ip/route/add dst-address=192.168.10.0/24');
+  });
+
+  it('generates standard WireGuard client .conf with Port B', () => {
+    const conf = generateWireGuardClientConf(sampleVault.nodes[3], sampleVault);
+    expect(conf).toContain('PrivateKey = CL1_PRIV_KEY_BASE64_GGGGGGGGGGGGGGGGGGGGGG=');
+    expect(conf).toContain('Address = 10.100.0.10/32');
+    expect(conf).toContain('Endpoint = 203.0.113.10:45002');
+    expect(conf).toContain('AllowedIPs = 10.100.0.1/32, 192.168.1.0/24');
+    expect(conf).toContain('PersistentKeepalive = 25');
+  });
+
+  it('generates Linux server wg0.conf with forwarding rules', () => {
+    const conf = generateLinuxServerConf(sampleVault.nodes[0], sampleVault, {
+      enableForwarding: true,
+      outInterface: 'ens3',
+    });
+    expect(conf).toContain('ListenPort = 51820');
+    expect(conf).toContain('PostUp = sysctl -w net.ipv4.ip_forward=1');
+    expect(conf).toContain('-o ens3 -j MASQUERADE');
+    expect(conf).toContain('Endpoint = 203.0.113.10:40000');
+  });
+
+  it('allocates next free tunnel IP in CIDR without colliding', () => {
+    const nextIp = allocateNextTunnelIp('10.100.0.0/24', sampleVault.nodes);
+    expect(nextIp).toBe('10.100.0.4');
+  });
+});

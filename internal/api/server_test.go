@@ -1,0 +1,264 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"wg-panel/internal/config"
+	"wg-panel/internal/crypto"
+	"wg-panel/internal/relay"
+	"wg-panel/internal/store"
+)
+
+func newTestServer(t *testing.T, mutate func(*config.Config)) (*Server, *store.Store, *relay.Engine) {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	eng := relay.NewEngine("127.0.0.1")
+	t.Cleanup(func() { eng.Shutdown() })
+
+	cfg := &config.Config{
+		ListenAddr:     ":8443",
+		DataDir:        t.TempDir(),
+		BlockLocalhost: true,
+		TrustProxy:     false,
+		RelayBindIP:    "127.0.0.1",
+		RelayPortMin:   52000,
+		RelayPortMax:   52200,
+	}
+	if mutate != nil {
+		mutate(cfg)
+	}
+
+	fakeDist := fstest.MapFS{
+		"web/dist/index.html": {Data: []byte("<html><head></head><body>OK</body></html>")},
+	}
+
+	srv, err := NewServer(cfg, st, eng, fakeDist, "AABBCCDD")
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	return srv, st, eng
+}
+
+func doReq(srv http.Handler, method, target string, remoteAddr string, body any, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, target, &buf)
+	req.RemoteAddr = remoteAddr
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rr := httptest.NewRecorder()
+	srv.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestAntiLocalhostAndSecretPathAndAPIOnly(t *testing.T) {
+	srv, _, _ := newTestServer(t, func(c *config.Config) {
+		c.BlockLocalhost = true
+		c.TrustProxy = false
+		c.SecretPath = "/hidden-gate"
+		c.APIOnly = true
+	})
+
+	// 1. Localhost must be blocked with 403 even if attacker spoofs X-Forwarded-For!
+	req := httptest.NewRequest(http.MethodGet, "/hidden-gate/api/status", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	rr := httptest.NewRecorder()
+	srv.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for localhost with spoofed XFF, got %d", rr.Code)
+	}
+
+	// 2. Non-localhost hitting wrong path -> 404 stealth
+	rr = doReq(srv, http.MethodGet, "/api/status", "203.0.113.9:12345", nil, nil)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 outside secret path, got %d", rr.Code)
+	}
+
+	// 3. Non-localhost hitting secret path /api/status -> 200
+	rr = doReq(srv, http.MethodGet, "/hidden-gate/api/status", "203.0.113.9:12345", nil, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 on secret path /api/status, got %d", rr.Code)
+	}
+
+	// 4. APIOnly=true -> SPA root returns 404
+	rr = doReq(srv, http.MethodGet, "/hidden-gate/", "203.0.113.9:12345", nil, nil)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for SPA when APIOnly=true, got %d", rr.Code)
+	}
+}
+
+func TestIPAllowlist(t *testing.T) {
+	_, cidr, _ := net.ParseCIDR("203.0.113.0/24")
+	srv, _, _ := newTestServer(t, func(c *config.Config) {
+		c.IPAllowlist = []*net.IPNet{cidr}
+	})
+
+	rr := doReq(srv, http.MethodGet, "/api/status", "198.51.100.5:4444", nil, nil)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-allowlisted IP, got %d", rr.Code)
+	}
+
+	rr = doReq(srv, http.MethodGet, "/api/status", "203.0.113.42:4444", nil, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for allowlisted IP, got %d", rr.Code)
+	}
+}
+
+func TestFullSetupAuthVaultRelayLifecycle(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+	remote := "203.0.113.10:55555"
+
+	// 1. Setup init
+	rr := doReq(srv, http.MethodPost, "/api/setup/init", remote, map[string]string{"username": "habib"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("setup/init failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var initResp struct {
+		SetupToken string `json:"setupToken"`
+		TOTPSecret string `json:"totpSecret"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &initResp)
+
+	code, err := crypto.GenerateTOTPCode(initResp.TOTPSecret, time.Now())
+	if err != nil {
+		t.Fatalf("generate totp: %v", err)
+	}
+
+	// 2. Complete setup with client-encrypted vault
+	rr = doReq(srv, http.MethodPost, "/api/setup/complete", remote, map[string]any{
+		"setupToken": initResp.SetupToken,
+		"username":   "habib",
+		"password":   "StrongAdminPass!2026",
+		"totpCode":   code,
+		"initialVault": map[string]any{
+			"ciphertext": "ZW5jcnlwdGVkLXYx",
+			"iv":         "MTIzNDU2Nzg5MDEy",
+			"salt":       "c2FsdC12MQ==",
+			"iterations": 600000,
+		},
+	}, nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup/complete failed: %d %s", rr.Code, rr.Body.String())
+	}
+	cookies := rr.Result().Cookies()
+	var compResp struct {
+		RecoveryCodes []string `json:"recoveryCodes"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &compResp)
+	if len(compResp.RecoveryCodes) != 8 {
+		t.Fatalf("expected 8 recovery codes, got %d", len(compResp.RecoveryCodes))
+	}
+
+	// 3. Get vault
+	rr = doReq(srv, http.MethodGet, "/api/vault", remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/vault failed: %d", rr.Code)
+	}
+
+	// 4. Update vault v1 -> v2
+	rr = doReq(srv, http.MethodPut, "/api/vault", remote, map[string]any{
+		"ciphertext":      "ZW5jcnlwdGVkLXYy",
+		"iv":              "aXYtdjI=",
+		"salt":            "c2FsdC12MQ==",
+		"iterations":      600000,
+		"expectedVersion": 1,
+	}, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /api/vault failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 5. Update vault with stale version 1 -> 409 Conflict
+	rr = doReq(srv, http.MethodPut, "/api/vault", remote, map[string]any{
+		"ciphertext":      "stale",
+		"iv":              "aXY=",
+		"salt":            "c2FsdA==",
+		"iterations":      600000,
+		"expectedVersion": 1,
+	}, cookies)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 conflict, got %d", rr.Code)
+	}
+
+	// 6. Create relay -> list -> toggle -> delete
+	rr = doReq(srv, http.MethodPost, "/api/relays", remote, map[string]any{}, cookies)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("POST /api/relays failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var created relayAPIResponse
+	_ = json.Unmarshal(rr.Body.Bytes(), &created)
+	if created.ID == "" || created.PortA == 0 || created.PortB == 0 {
+		t.Fatalf("unexpected created relay: %+v", created)
+	}
+
+	rr = doReq(srv, http.MethodPatch, "/api/relays/"+created.ID, remote, map[string]any{"enabled": false}, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/relays failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = doReq(srv, http.MethodDelete, "/api/relays/"+created.ID, remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/relays failed: %d", rr.Code)
+	}
+
+	// 7. Reconcile relays (backup restore)
+	rr = doReq(srv, http.MethodPost, "/api/relays/reconcile", remote, map[string]any{
+		"relays": []map[string]any{
+			{"id": "restored-1", "portA": 52010, "portB": 52110, "enabled": true},
+		},
+	}, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/relays/reconcile failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 8. Logout -> TOTP replay must fail -> Recovery code login must succeed!
+	rr = doReq(srv, http.MethodPost, "/api/auth/logout", remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", rr.Code)
+	}
+
+	// Replay exact same TOTP code used in setup -> rejected!
+	rr = doReq(srv, http.MethodPost, "/api/auth/login", remote, map[string]any{
+		"username": "habib",
+		"password": "StrongAdminPass!2026",
+		"totpCode": code,
+	}, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed TOTP code, got %d", rr.Code)
+	}
+
+	// Login with single-use recovery code -> 200 OK
+	rr = doReq(srv, http.MethodPost, "/api/auth/login", remote, map[string]any{
+		"username":     "habib",
+		"password":     "StrongAdminPass!2026",
+		"recoveryCode": compResp.RecoveryCodes[0],
+	}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 with recovery code, got %d %s", rr.Code, rr.Body.String())
+	}
+	// Reusing the same recovery code must fail!
+	rr = doReq(srv, http.MethodPost, "/api/auth/login", remote, map[string]any{
+		"username":     "habib",
+		"password":     "StrongAdminPass!2026",
+		"recoveryCode": compResp.RecoveryCodes[0],
+	}, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when reusing consumed recovery code, got %d", rr.Code)
+	}
+}

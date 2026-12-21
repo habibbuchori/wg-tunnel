@@ -1,0 +1,30 @@
+services:
+  wg-panel:
+    build: .
+    container_name: wg-panel
+    restart: unless-stopped
+    # Rekomendasi untuk VPS Linux: gunakan network_mode: host agar rentang port UDP
+    # Blind Relay (mis. 40000-49999) berjalan langsung di kernel host tanpa overhead
+    # RAM besar dari docker-proxy pada ribuan port UDP.
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      WGP_DATA_DIR: /data
+    volumes:
+      - wg_panel_data:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+# Jika Anda lebih memilih bridge mode (bukan network_mode: host), hapus baris
+# `network_mode: host` di atas, perkecil rentang WGP_RELAY_PORT_MIN/MAX (mis. 40000-40100),
+# lalu tambahkan:
+#   ports:
+#     - "8443:8443/tcp"
+#     - "40000-40100:40000-40100/udp"
+
+volumes:
+  wg_panel_data:

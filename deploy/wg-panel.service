@@ -1,0 +1,31 @@
+[Unit]
+Description=WG-Panel Zero-Knowledge Blind UDP Relay WireGuard Panel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wgpanel
+Group=wgpanel
+WorkingDirectory=/var/lib/wg-panel
+EnvironmentFile=/etc/wg-panel/wg-panel.env
+ExecStart=/usr/local/bin/wg-panel serve
+Restart=always
+RestartSec=3
+
+# Hardening — membatasi permukaan serangan jika proses disentuh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+ReadWritePaths=/var/lib/wg-panel
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

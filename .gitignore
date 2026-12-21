@@ -1,0 +1,30 @@
+# Environment & Secrets
+.env
+*.key
+*.crt
+*.pem
+*.wgpvault
+
+# Databases
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Binaries & Build Outputs
+bin/
+*.exe
+/wg-panel
+/wg-panel-*
+
+# Frontend
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.tsbuildinfo
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

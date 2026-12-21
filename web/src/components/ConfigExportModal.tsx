@@ -1,0 +1,312 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, QrCode, Terminal, X } from 'lucide-react';
+import QRCode from 'qrcode';
+import {
+  generateMikroTikFullScript,
+  generateMikroTikIncrementalPeerScript,
+} from '../generators/mikrotik';
+import {
+  generateLinuxServerConf,
+  generateWireGuardClientConf,
+} from '../generators/wireguardConf';
+import { computeNodePeerLinks } from '../generators/networkUtils';
+import type { NodeItem, VaultData } from '../types/vault';
+
+type ExportTab = 'mikrotik_full' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
+
+interface ConfigExportModalProps {
+  node: NodeItem | null;
+  vault: VaultData;
+  onClose: () => void;
+}
+
+export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalProps) {
+  const defaultTab: ExportTab =
+    node?.platform === 'wg_client'
+      ? 'client_conf'
+      : node?.platform === 'linux_server'
+      ? 'linux_server'
+      : 'mikrotik_full';
+
+  const [tab, setTab] = useState<ExportTab>(defaultTab);
+  const [ifaceName, setIfaceName] = useState('');
+  const [includeFirewall, setIncludeFirewall] = useState(true);
+  const [includeMasquerade, setIncludeMasquerade] = useState(false);
+  const [enableLinuxForward, setEnableLinuxForward] = useState(true);
+  const [linuxOutIface, setLinuxOutIface] = useState('eth0');
+  const [selectedTunnelId, setSelectedTunnelId] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+
+  const links = useMemo(() => (node ? computeNodePeerLinks(node, vault) : []), [node, vault]);
+
+  useEffect(() => {
+    if (!node) return;
+    setTab(
+      node.platform === 'wg_client'
+        ? 'client_conf'
+        : node.platform === 'linux_server'
+        ? 'linux_server'
+        : 'mikrotik_full',
+    );
+    setIfaceName(node.role === 'hub' ? 'wg-pusat' : 'wg-cabang');
+    setSelectedTunnelId(links[0]?.tunnel.id ?? '');
+    setCopied(false);
+  }, [node, links]);
+
+  const content = useMemo(() => {
+    if (!node) return '';
+    switch (tab) {
+      case 'mikrotik_full':
+        return generateMikroTikFullScript(node, vault, {
+          interfaceName: ifaceName,
+          includeFirewall,
+          includeMasquerade,
+        });
+      case 'mikrotik_inc': {
+        const tun = links.find((l) => l.tunnel.id === selectedTunnelId)?.tunnel ?? links[0]?.tunnel;
+        if (!tun) return '# Belum ada tunnel terhubung ke node ini.';
+        return generateMikroTikIncrementalPeerScript(node, tun, vault, {
+          interfaceName: ifaceName,
+        });
+      }
+      case 'client_conf':
+        return generateWireGuardClientConf(node, vault);
+      case 'linux_server':
+        return generateLinuxServerConf(node, vault, {
+          enableForwarding: enableLinuxForward,
+          outInterface: linuxOutIface,
+        });
+    }
+  }, [
+    node,
+    vault,
+    tab,
+    ifaceName,
+    includeFirewall,
+    includeMasquerade,
+    selectedTunnelId,
+    links,
+    enableLinuxForward,
+    linuxOutIface,
+  ]);
+
+  useEffect(() => {
+    if (!node || tab !== 'client_conf' || !content) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(content, { width: 220, margin: 2, color: { dark: '#0f172a', light: '#ffffff' } })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [node, tab, content]);
+
+  if (!node) return null;
+
+  const fileExt = tab.startsWith('mikrotik') ? 'rsc' : 'conf';
+  const safeName = node.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+  const fileName = `${safeName}-${tab === 'mikrotik_inc' ? 'add-peer' : 'wg'}.${fileExt}`;
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(content);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full p-6 shadow-2xl my-8">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center">
+              <Terminal className="w-4 h-4 text-cyan-400" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Export Konfigurasi — {node.name}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Di-generate 100% di browser lokal ({links.length} peer terhubung). Private key tidak pernah dikirim ke VPS.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Tabs */}
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-3 mb-4">
+          {(
+            [
+              ['mikrotik_full', 'MikroTik Full (.rsc)'],
+              ['mikrotik_inc', 'MikroTik Tambah 1 Peer'],
+              ['client_conf', 'WireGuard Client (.conf + QR)'],
+              ['linux_server', 'Linux Server (wg0.conf)'],
+            ] as Array<[ExportTab, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                tab === id
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : 'bg-slate-800/70 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Tab-specific options */}
+        {tab.startsWith('mikrotik') && (
+          <div className="flex flex-wrap items-center gap-4 mb-3 text-xs">
+            <label className="flex items-center gap-2 text-slate-300">
+              Interface:
+              <input
+                type="text"
+                value={ifaceName}
+                onChange={(e) => setIfaceName(e.target.value)}
+                className="w-32 px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono text-slate-100"
+              />
+            </label>
+            {tab === 'mikrotik_full' ? (
+              <>
+                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeFirewall}
+                    onChange={(e) => setIncludeFirewall(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Sertakan Firewall Forward
+                </label>
+                <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeMasquerade}
+                    onChange={(e) => setIncludeMasquerade(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Sertakan NAT Masquerade
+                </label>
+              </>
+            ) : (
+              <label className="flex items-center gap-2 text-slate-300">
+                Pilih Peer:
+                <select
+                  value={selectedTunnelId}
+                  onChange={(e) => setSelectedTunnelId(e.target.value)}
+                  className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                >
+                  {links.map((l) => (
+                    <option key={l.tunnel.id} value={l.tunnel.id}>
+                      {l.remoteNode.name} (UDP:{l.localVpsPort})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
+        {tab === 'linux_server' && (
+          <div className="flex flex-wrap items-center gap-4 mb-3 text-xs">
+            <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableLinuxForward}
+                onChange={(e) => setEnableLinuxForward(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              Aktifkan IP Forwarding & iptables MASQUERADE
+            </label>
+            {enableLinuxForward && (
+              <label className="flex items-center gap-2 text-slate-300">
+                Out Interface:
+                <input
+                  type="text"
+                  value={linuxOutIface}
+                  onChange={(e) => setLinuxOutIface(e.target.value)}
+                  className="w-24 px-2 py-1 rounded bg-slate-950 border border-slate-700 font-mono text-slate-100"
+                />
+              </label>
+            )}
+          </div>
+        )}
+
+        {/* Code + Optional Local QR */}
+        <div className={`grid gap-4 ${tab === 'client_conf' && qrDataUrl ? 'md:grid-cols-3' : ''}`}>
+          <div className={tab === 'client_conf' && qrDataUrl ? 'md:col-span-2' : ''}>
+            <pre className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-200 overflow-x-auto max-h-80 leading-relaxed whitespace-pre">
+              {content}
+            </pre>
+          </div>
+
+          {tab === 'client_conf' && qrDataUrl && (
+            <div className="flex flex-col items-center justify-center p-4 rounded-xl bg-slate-950 border border-slate-800">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-300 mb-3">
+                <QrCode className="w-4 h-4 text-emerald-400" />
+                Scan di WireGuard Mobile
+              </div>
+              <img
+                src={qrDataUrl}
+                alt="WireGuard Config QR Code"
+                className="rounded-lg border-4 border-white w-48 h-48"
+              />
+              <p className="text-[11px] text-slate-500 mt-2 text-center">
+                QR di-render lokal di browser (offline)
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-slate-500 font-mono">{fileName}</span>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
+            >
+              {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              {copied ? 'Tersalin!' : 'Copy Script'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              Download .{fileExt}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

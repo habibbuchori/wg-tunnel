@@ -1,0 +1,177 @@
+import type {
+  AuditLogEntry,
+  EncryptedVaultPayload,
+  RelayInfo,
+  ServerStatus,
+} from '../types/vault';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface RuntimeMeta {
+  basePath: string;
+  mode: 'vps' | 'local-ui';
+  remoteUrl: string;
+  tlsPinned: boolean;
+}
+
+export function getRuntimeMeta(): RuntimeMeta {
+  if (typeof document === 'undefined') {
+    return { basePath: '', mode: 'vps', remoteUrl: '', tlsPinned: false };
+  }
+  const readMeta = (name: string) =>
+    document.querySelector(`meta[name="${name}"]`)?.getAttribute('content') ?? '';
+
+  const basePath = readMeta('wgp-base').replace(/\/+$/, '');
+  const mode = readMeta('wgp-mode') === 'local-ui' ? 'local-ui' : 'vps';
+  const remoteUrl = readMeta('wgp-remote');
+  const tlsPinned = readMeta('wgp-pinned') === 'true';
+  return { basePath, mode, remoteUrl, tlsPinned };
+}
+
+function apiUrl(path: string): string {
+  const { basePath } = getRuntimeMeta();
+  return `${basePath}${path}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    credentials: 'include',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const errMsg =
+      typeof data === 'object' && data !== null && 'error' in data && typeof (data as { error: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `HTTP ${res.status}`;
+    throw new ApiError(res.status, errMsg);
+  }
+
+  return data as T;
+}
+
+export const apiClient = {
+  getStatus(): Promise<ServerStatus> {
+    return request<ServerStatus>('/api/status');
+  },
+
+  initSetup(username: string): Promise<{ setupToken: string; totpSecret: string; otpauthUri: string }> {
+    return request('/api/setup/init', {
+      method: 'POST',
+      body: JSON.stringify({ username }),
+    });
+  },
+
+  completeSetup(payload: {
+    setupToken: string;
+    username: string;
+    password: string;
+    totpCode: string;
+    initialVault: EncryptedVaultPayload;
+  }): Promise<{ username: string; recoveryCodes: string[] }> {
+    return request('/api/setup/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(payload: {
+    username: string;
+    password: string;
+    totpCode?: string;
+    recoveryCode?: string;
+  }): Promise<{ authenticated: boolean; username: string; remainingRecoveryCodes: number }> {
+    return request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  logout(): Promise<{ ok: boolean }> {
+    return request('/api/auth/logout', { method: 'POST' });
+  },
+
+  getVault(): Promise<EncryptedVaultPayload> {
+    return request('/api/vault');
+  },
+
+  putVault(payload: {
+    ciphertext: string;
+    iv: string;
+    salt: string;
+    iterations: number;
+    expectedVersion: number;
+  }): Promise<{ version: number; updatedAt: string }> {
+    return request('/api/vault', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listRelays(): Promise<{ relays: RelayInfo[]; portRange: { min: number; max: number } }> {
+    return request('/api/relays');
+  },
+
+  createRelay(payload?: { id?: string; portA?: number; portB?: number; enabled?: boolean; maxBps?: number }): Promise<RelayInfo> {
+    return request('/api/relays', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  reconcileRelays(relays: Array<{ id: string; portA: number; portB: number; enabled: boolean; maxBps?: number }>): Promise<{ created: number; updated: number }> {
+    return request('/api/relays/reconcile', {
+      method: 'POST',
+      body: JSON.stringify({ relays }),
+    });
+  },
+
+  patchRelay(id: string, payload: { enabled?: boolean; maxBps?: number }): Promise<RelayInfo> {
+    return request(`/api/relays/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteRelay(id: string): Promise<{ deleted: boolean }> {
+    return request(`/api/relays/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  changePassword(payload: { currentPassword: string; totpCode: string; newPassword: string }): Promise<{ ok: boolean }> {
+    return request('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  regenerateRecoveryCodes(payload: { currentPassword: string; totpCode: string }): Promise<{ recoveryCodes: string[] }> {
+    return request('/api/auth/recovery-codes/regenerate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getAuditLogs(): Promise<{ logs: AuditLogEntry[] }> {
+    return request('/api/security/audit');
+  },
+};
