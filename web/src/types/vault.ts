@@ -58,17 +58,55 @@ export interface EncryptedVaultPayload {
   updatedAt?: string;
 }
 
+export type DiagnosisCode =
+  | 'RELAY_DISABLED'
+  | 'SOCKET_NOT_BOUND'
+  | 'CONNECTED_E2EE'
+  | 'HANDSHAKE_FAILED_KEY_MISMATCH'
+  | 'WAITING_SIDE_A'
+  | 'WAITING_SIDE_B'
+  | 'NO_TRAFFIC';
+
 export interface RelayStats {
+  listening: boolean;
+  handshakeVerified: boolean;
+  lastHandshakeAt?: string;
+  handshakeRttMs: number;
+  handshakeCount: number;
+  diagnosis: DiagnosisCode;
+
   sideAConnected: boolean;
   sideALastSeen?: string;
   sideARxBytes: number;
   sideATxBytes: number;
   sideAPackets: number;
+  sideAInitPackets: number;
+  sideARespPackets: number;
+  sideADataPackets: number;
+  sideADroppedPackets: number;
+
   sideBConnected: boolean;
   sideBLastSeen?: string;
   sideBRxBytes: number;
   sideBTxBytes: number;
   sideBPackets: number;
+  sideBInitPackets: number;
+  sideBRespPackets: number;
+  sideBDataPackets: number;
+  sideBDroppedPackets: number;
+}
+
+export interface RelayProbeResult {
+  relayId: string;
+  portA: number;
+  portB: number;
+  enabled: boolean;
+  checkedAt: string;
+  probeDurationMs: number;
+  deltaSideAPackets: number;
+  deltaSideBPackets: number;
+  deltaHandshakes: number;
+  stats: RelayStats;
 }
 
 export interface RelayInfo {

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"net"
 	"testing"
@@ -75,6 +76,45 @@ func TestInspectWireGuardPacket(t *testing.T) {
 	}
 }
 
+func TestDiagnoseRelayVerdicts(t *testing.T) {
+	cases := []struct {
+		name    string
+		enabled bool
+		stats   RelayStats
+		want    string
+	}{
+		{"disabled", false, RelayStats{Listening: false}, DiagRelayDisabled},
+		{"unbound", true, RelayStats{Listening: false}, DiagSocketNotBound},
+		{"no-traffic", true, RelayStats{Listening: true}, DiagNoTraffic},
+		{"wait-b", true, RelayStats{Listening: true, SideAConnected: true}, DiagWaitingSideB},
+		{"wait-a", true, RelayStats{Listening: true, SideBConnected: true}, DiagWaitingSideA},
+		{
+			"key-mismatch",
+			true,
+			RelayStats{Listening: true, SideAConnected: true, SideBConnected: true, SideAInitPackets: 3, SideBInitPackets: 2},
+			DiagHandshakeKeyMismatch,
+		},
+		{
+			"connected-handshake",
+			true,
+			RelayStats{Listening: true, SideAConnected: true, SideBConnected: true, HandshakeVerified: true},
+			DiagConnectedE2EE,
+		},
+		{
+			"connected-data",
+			true,
+			RelayStats{Listening: true, SideAConnected: true, SideBConnected: true, SideADataPackets: 10, SideBDataPackets: 8},
+			DiagConnectedE2EE,
+		},
+	}
+
+	for _, tc := range cases {
+		if got := DiagnoseRelay(tc.enabled, tc.stats); got != tc.want {
+			t.Errorf("case %s: DiagnoseRelay=%s want=%s", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestBlindUDPRelayForwardingSpoofResistanceAndRoaming(t *testing.T) {
 	portA := reserveFreeUDPPort(t)
 	portB := reserveFreeUDPPort(t)
@@ -128,6 +168,9 @@ func TestBlindUDPRelayForwardingSpoofResistanceAndRoaming(t *testing.T) {
 	if !bytes.Equal(got, initFromA) {
 		t.Fatal("Type 1 payload mismatch")
 	}
+
+	// Small realistic delay before Type 2 response so RTT measurement > 0
+	time.Sleep(5 * time.Millisecond)
 
 	// 3. Peer B replies Handshake Response -> Peer A must receive exact bytes
 	respFromB := makeWGResp(0x55667788, 0x10203040)
@@ -213,16 +256,33 @@ func TestBlindUDPRelayForwardingSpoofResistanceAndRoaming(t *testing.T) {
 		t.Fatalf("peerARoamed did not receive post-roam data: err=%v", err)
 	}
 
-	// 7. Verify RAM telemetry
+	// 7. Verify enriched RAM telemetry & handshake RTT
 	stats := eng.GetStats("tun-1")
-	if !stats.SideAConnected || !stats.SideBConnected {
-		t.Fatalf("expected both sides connected, got %+v", stats)
+	if !stats.Listening || !stats.SideAConnected || !stats.SideBConnected {
+		t.Fatalf("expected listening & both sides connected, got %+v", stats)
 	}
-	if stats.SideARxBytes == 0 || stats.SideBRxBytes == 0 || stats.SideAPackets == 0 || stats.SideBPackets == 0 {
-		t.Fatalf("expected non-zero byte/packet counters, got %+v", stats)
+	if !stats.HandshakeVerified || stats.HandshakeCount < 2 || stats.HandshakeRttMs <= 0 {
+		t.Fatalf("expected verified handshake with RTT > 0, got %+v", stats)
+	}
+	if stats.SideAInitPackets == 0 || stats.SideBRespPackets == 0 || stats.SideADataPackets == 0 || stats.SideADroppedPackets < 2 {
+		t.Fatalf("expected init/resp/data/dropped counters populated, got %+v", stats)
+	}
+	if stats.Diagnosis != DiagConnectedE2EE {
+		t.Fatalf("expected diagnosis %s, got %s", DiagConnectedE2EE, stats.Diagnosis)
 	}
 
-	// 8. Stop tunnel and verify port is released cleanly
+	// 8. Verify live ProbeTunnel detects delta packets
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_, _ = peerARoamed.WriteToUDP(makeWGData(0x11223344, []byte("probe-ping-a")), relayAddrA)
+		_, _ = peerB.WriteToUDP(makeWGData(0x778899AA, []byte("probe-pong-b")), relayAddrB)
+	}()
+	probe := eng.ProbeTunnel(context.Background(), "tun-1", true, time.Second)
+	if probe.DeltaSideAPackets == 0 || probe.DeltaSideBPackets == 0 || probe.Stats.Diagnosis != DiagConnectedE2EE {
+		t.Fatalf("expected probe to capture live packet deltas, got %+v", probe)
+	}
+
+	// 9. Stop tunnel and verify port is released cleanly
 	eng.StopTunnel("tun-1")
 	rebind, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: portA})
 	if err != nil {

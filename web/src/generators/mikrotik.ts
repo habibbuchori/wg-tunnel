@@ -93,7 +93,10 @@ export function generateMikroTikFullScript(
 
   if (options.includeFirewall) {
     lines.push(``);
-    lines.push(`# 5. Firewall Filter — Izinkan traffic Forward antar LAN & WireGuard`);
+    lines.push(`# 5. Firewall Filter — Izinkan akses Input (Ping/WinBox) & Forward antar LAN WireGuard`);
+    lines.push(
+      `/ip/firewall/filter/add chain=input in-interface="${iface}" action=accept place-before=0 comment="Allow WG-Panel Input (Ping/WinBox)"`,
+    );
     lines.push(
       `/ip/firewall/filter/add chain=forward in-interface="${iface}" action=accept place-before=0 comment="Allow WG-Panel IN"`,
     );

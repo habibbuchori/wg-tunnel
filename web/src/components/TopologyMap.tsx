@@ -1,4 +1,5 @@
 import type { NodeItem, RelayInfo, TunnelItem } from '../types/vault';
+import { formatRttMs } from '../generators/connectionStatus';
 import { formatBytes } from '../generators/networkUtils';
 
 interface TopologyMapProps {
@@ -109,15 +110,21 @@ export function TopologyMap({
           if (!a || !b) return null;
 
           const rel = relayMap.get(tun.relayId);
-          const sideAOn = Boolean(rel?.enabled && rel?.stats.sideAConnected);
-          const sideBOn = Boolean(rel?.enabled && rel?.stats.sideBConnected);
-          const bothOn = sideAOn && sideBOn;
-          const oneOn = sideAOn || sideBOn;
+          const diag = rel?.stats.diagnosis;
+          const isConnected = Boolean(tun.enabled && rel?.enabled && diag === 'CONNECTED_E2EE');
+          const isKeyError = Boolean(tun.enabled && rel?.enabled && diag === 'HANDSHAKE_FAILED_KEY_MISMATCH');
+          const oneOn = Boolean(
+            tun.enabled &&
+              rel?.enabled &&
+              (rel?.stats.sideAConnected || rel?.stats.sideBConnected),
+          );
 
           const stroke = !tun.enabled
             ? '#334155'
-            : bothOn
+            : isConnected
             ? '#10b981'
+            : isKeyError
+            ? '#f43f5e'
             : oneOn
             ? '#f59e0b'
             : '#475569';
@@ -126,6 +133,10 @@ export function TopologyMap({
           const midY = (a.y + b.y) / 2;
           const totalBytes =
             (rel?.stats.sideARxBytes ?? 0) + (rel?.stats.sideBRxBytes ?? 0);
+          const rttLabel = formatRttMs(rel?.stats.handshakeRttMs);
+          const edgeLabel = rttLabel
+            ? `${tun.portA}↔${tun.portB} · ${rttLabel}`
+            : `${tun.portA}↔${tun.portB}${totalBytes > 0 ? ` (${formatBytes(totalBytes)})` : ''}`;
 
           return (
             <g key={tun.id}>
@@ -135,13 +146,13 @@ export function TopologyMap({
                 x2={b.x}
                 y2={b.y}
                 stroke={stroke}
-                strokeWidth={bothOn ? 2.8 : 2}
-                strokeDasharray={tun.enabled ? (bothOn ? undefined : '6 4') : '3 5'}
+                strokeWidth={isConnected ? 2.8 : 2}
+                strokeDasharray={tun.enabled ? (isConnected ? undefined : '6 4') : '3 5'}
               />
               <rect
-                x={midX - 54}
+                x={midX - 66}
                 y={midY - 12}
-                width="108"
+                width="132"
                 height="24"
                 rx="6"
                 fill="#0f172a"
@@ -154,7 +165,7 @@ export function TopologyMap({
                 textAnchor="middle"
                 className="fill-slate-300 text-[10px] font-mono"
               >
-                {tun.portA}↔{tun.portB} {totalBytes > 0 ? `(${formatBytes(totalBytes)})` : ''}
+                {edgeLabel}
               </text>
             </g>
           );
@@ -168,6 +179,28 @@ export function TopologyMap({
               : node.role === 'branch'
               ? { fill: '#0c4a6e', stroke: '#38bdf8', badge: '#7dd3fc' }
               : { fill: '#1e1b4b', stroke: '#818cf8', badge: '#a5b4fc' };
+
+          const attached = tunnels.filter((t) => t.nodeAId === node.id || t.nodeBId === node.id);
+          const hasConnected = attached.some((t) => {
+            const r = relayMap.get(t.relayId);
+            return Boolean(t.enabled && r?.enabled && r.stats.diagnosis === 'CONNECTED_E2EE');
+          });
+          const hasError = attached.some((t) => {
+            const r = relayMap.get(t.relayId);
+            return Boolean(t.enabled && r?.enabled && r.stats.diagnosis === 'HANDSHAKE_FAILED_KEY_MISMATCH');
+          });
+          const hasSeenSelf = attached.some((t) => {
+            const r = relayMap.get(t.relayId);
+            if (!t.enabled || !r?.enabled) return false;
+            return t.nodeAId === node.id ? r.stats.sideAConnected : r.stats.sideBConnected;
+          });
+          const dotFill = hasConnected
+            ? '#34d399'
+            : hasError
+            ? '#fb7185'
+            : hasSeenSelf
+            ? '#fbbf24'
+            : '#64748b';
 
           return (
             <g
@@ -186,12 +219,13 @@ export function TopologyMap({
                 strokeWidth="1.5"
                 className="transition-all group-hover:fill-opacity-80"
               />
+              <circle cx="160" cy="18" r="4.5" fill={dotFill} />
               <text
                 x="14"
                 y="23"
                 className="fill-slate-100 text-[12px] font-semibold"
               >
-                {node.name.length > 20 ? `${node.name.slice(0, 19)}…` : node.name}
+                {node.name.length > 18 ? `${node.name.slice(0, 17)}…` : node.name}
               </text>
               <text
                 x="14"

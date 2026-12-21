@@ -38,7 +38,7 @@ export function DashboardPage({ onNavigate, onExportNode }: DashboardPageProps) 
   for (const t of vault.tunnels) {
     const r = relayMap.get(t.relayId);
     if (!r) continue;
-    if (r.enabled && r.stats.sideAConnected && r.stats.sideBConnected) {
+    if (r.enabled && r.stats.diagnosis === 'CONNECTED_E2EE') {
       activeBoth++;
     }
     totalTrafficBytes += r.stats.sideARxBytes + r.stats.sideBRxBytes;

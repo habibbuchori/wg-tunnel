@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { VaultData } from '../types/vault';
+import type { RelayInfo, RelayStats, VaultData } from '../types/vault';
 import { generateMikroTikFullScript, generateMikroTikIncrementalPeerScript } from './mikrotik';
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
 import { allocateNextTunnelIp } from './networkUtils';
+import { evaluateNodeStatus, evaluateTunnelDiagnosis } from './connectionStatus';
 
 const sampleVault: VaultData = {
   schemaVersion: 1,
@@ -139,6 +140,7 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     expect(script).toContain('endpoint-address="203.0.113.10" endpoint-port=40002');
     expect(script).toContain('/ip/route/add dst-address=192.168.10.0/24 gateway="wg-pusat"');
     expect(script).toContain('/ip/route/add dst-address=192.168.20.0/24 gateway="wg-pusat"');
+    expect(script).toContain('/ip/firewall/filter/add chain=input in-interface="wg-pusat" action=accept');
     expect(script).toContain('/ip/firewall/filter/add chain=forward');
   });
 
@@ -187,5 +189,58 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
   it('allocates next free tunnel IP in CIDR without colliding', () => {
     const nextIp = allocateNextTunnelIp('10.100.0.0/24', sampleVault.nodes);
     expect(nextIp).toBe('10.100.0.4');
+  });
+
+  it('evaluates tunnel diagnosis and node live connection status accurately', () => {
+    const baseStats: RelayStats = {
+      listening: true,
+      handshakeVerified: true,
+      handshakeRttMs: 28.4,
+      handshakeCount: 2,
+      diagnosis: 'CONNECTED_E2EE',
+      sideAConnected: true,
+      sideALastSeen: new Date().toISOString(),
+      sideARxBytes: 2048,
+      sideATxBytes: 1024,
+      sideAPackets: 10,
+      sideAInitPackets: 2,
+      sideARespPackets: 0,
+      sideADataPackets: 8,
+      sideADroppedPackets: 0,
+      sideBConnected: true,
+      sideBLastSeen: new Date().toISOString(),
+      sideBRxBytes: 1024,
+      sideBTxBytes: 2048,
+      sideBPackets: 10,
+      sideBInitPackets: 0,
+      sideBRespPackets: 2,
+      sideBDataPackets: 8,
+      sideBDroppedPackets: 0,
+    };
+
+    const okDiag = evaluateTunnelDiagnosis(
+      sampleVault.tunnels[0],
+      baseStats,
+      sampleVault.nodes[0],
+      sampleVault.nodes[1],
+    );
+    expect(okDiag.severity).toBe('ok');
+    expect(okDiag.badgeLabel).toContain('28 ms');
+
+    const mismatchDiag = evaluateTunnelDiagnosis(
+      sampleVault.tunnels[0],
+      { ...baseStats, handshakeVerified: false, diagnosis: 'HANDSHAKE_FAILED_KEY_MISMATCH', handshakeRttMs: -1 },
+      sampleVault.nodes[0],
+      sampleVault.nodes[1],
+    );
+    expect(mismatchDiag.severity).toBe('error');
+    expect(mismatchDiag.badgeLabel).toContain('HANDSHAKE GAGAL');
+
+    const relays: RelayInfo[] = [
+      { id: 'rel-1', portA: 40000, portB: 45000, enabled: true, maxBps: 0, createdAt: '', stats: baseStats },
+    ];
+    const nodeSummary = evaluateNodeStatus(sampleVault.nodes[1], sampleVault, relays);
+    expect(nodeSummary.state).toBe('connected');
+    expect(nodeSummary.rttMs).toBe(28.4);
   });
 });

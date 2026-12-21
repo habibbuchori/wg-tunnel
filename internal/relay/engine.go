@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -10,11 +12,23 @@ import (
 )
 
 const (
-	endpointIdleStaleAfter   = 45 * time.Second
-	endpointConnectedWindow  = 180 * time.Second
-	pendingRoamTTL           = 10 * time.Second
-	udpSocketBufferSize      = 4 * 1024 * 1024 // 4 MiB
-	maxUDPPacketSize         = 65535
+	endpointIdleStaleAfter  = 45 * time.Second
+	endpointConnectedWindow = 180 * time.Second
+	pendingRoamTTL          = 10 * time.Second
+	initMatchWindow         = 15 * time.Second
+	udpSocketBufferSize     = 4 * 1024 * 1024 // 4 MiB
+	maxUDPPacketSize        = 65535
+)
+
+// Zero-knowledge diagnostic verdict codes derived purely from WireGuard wire framing.
+const (
+	DiagRelayDisabled        = "RELAY_DISABLED"
+	DiagSocketNotBound       = "SOCKET_NOT_BOUND"
+	DiagConnectedE2EE        = "CONNECTED_E2EE"
+	DiagHandshakeKeyMismatch = "HANDSHAKE_FAILED_KEY_MISMATCH"
+	DiagWaitingSideA         = "WAITING_SIDE_A"
+	DiagWaitingSideB         = "WAITING_SIDE_B"
+	DiagNoTraffic            = "NO_TRAFFIC"
 )
 
 // TunnelConfig defines an opaque port-pair blind UDP relay tunnel.
@@ -29,17 +43,68 @@ type TunnelConfig struct {
 // RelayStats exposes live anonymous telemetry stored strictly in RAM.
 // Peer IP addresses are intentionally omitted for zero-knowledge privacy.
 type RelayStats struct {
-	SideAConnected bool   `json:"sideAConnected"`
-	SideALastSeen  string `json:"sideALastSeen,omitempty"`
-	SideARxBytes   uint64 `json:"sideARxBytes"`
-	SideATxBytes   uint64 `json:"sideATxBytes"`
-	SideAPackets   uint64 `json:"sideAPackets"`
+	Listening         bool    `json:"listening"`
+	HandshakeVerified bool    `json:"handshakeVerified"`
+	LastHandshakeAt   string  `json:"lastHandshakeAt,omitempty"`
+	HandshakeRttMs    float64 `json:"handshakeRttMs"`
+	HandshakeCount    uint64  `json:"handshakeCount"`
+	Diagnosis         string  `json:"diagnosis"`
 
-	SideBConnected bool   `json:"sideBConnected"`
-	SideBLastSeen  string `json:"sideBLastSeen,omitempty"`
-	SideBRxBytes   uint64 `json:"sideBRxBytes"`
-	SideBTxBytes   uint64 `json:"sideBTxBytes"`
-	SideBPackets   uint64 `json:"sideBPackets"`
+	SideAConnected      bool   `json:"sideAConnected"`
+	SideALastSeen       string `json:"sideALastSeen,omitempty"`
+	SideARxBytes        uint64 `json:"sideARxBytes"`
+	SideATxBytes        uint64 `json:"sideATxBytes"`
+	SideAPackets        uint64 `json:"sideAPackets"`
+	SideAInitPackets    uint64 `json:"sideAInitPackets"`
+	SideARespPackets    uint64 `json:"sideARespPackets"`
+	SideADataPackets    uint64 `json:"sideADataPackets"`
+	SideADroppedPackets uint64 `json:"sideADroppedPackets"`
+
+	SideBConnected      bool   `json:"sideBConnected"`
+	SideBLastSeen       string `json:"sideBLastSeen,omitempty"`
+	SideBRxBytes        uint64 `json:"sideBRxBytes"`
+	SideBTxBytes        uint64 `json:"sideBTxBytes"`
+	SideBPackets        uint64 `json:"sideBPackets"`
+	SideBInitPackets    uint64 `json:"sideBInitPackets"`
+	SideBRespPackets    uint64 `json:"sideBRespPackets"`
+	SideBDataPackets    uint64 `json:"sideBDataPackets"`
+	SideBDroppedPackets uint64 `json:"sideBDroppedPackets"`
+}
+
+// ProbeResult is returned by Engine.ProbeTunnel after observing live packet activity.
+type ProbeResult struct {
+	CheckedAt         string     `json:"checkedAt"`
+	ProbeDurationMs   int64      `json:"probeDurationMs"`
+	DeltaSideAPackets uint64     `json:"deltaSideAPackets"`
+	DeltaSideBPackets uint64     `json:"deltaSideBPackets"`
+	DeltaHandshakes   uint64     `json:"deltaHandshakes"`
+	Stats             RelayStats `json:"stats"`
+}
+
+// DiagnoseRelay evaluates an actionable zero-knowledge connectivity verdict.
+func DiagnoseRelay(enabled bool, s RelayStats) string {
+	if !enabled {
+		return DiagRelayDisabled
+	}
+	if !s.Listening {
+		return DiagSocketNotBound
+	}
+	if s.SideAConnected && s.SideBConnected {
+		if s.HandshakeVerified || (s.SideADataPackets > 0 && s.SideBDataPackets > 0) {
+			return DiagConnectedE2EE
+		}
+		if s.SideAInitPackets > 0 || s.SideBInitPackets > 0 {
+			return DiagHandshakeKeyMismatch
+		}
+		return DiagConnectedE2EE
+	}
+	if s.SideAConnected && !s.SideBConnected {
+		return DiagWaitingSideB
+	}
+	if !s.SideAConnected && s.SideBConnected {
+		return DiagWaitingSideA
+	}
+	return DiagNoTraffic
 }
 
 type sideState struct {
@@ -52,9 +117,34 @@ type sideState struct {
 	pendingSenderIdx uint32
 	pendingExpiry    time.Time
 
-	rxBytes atomic.Uint64
-	txBytes atomic.Uint64
-	packets atomic.Uint64
+	lastInitIdx uint32
+	lastInitAt  time.Time
+
+	rxBytes        atomic.Uint64
+	txBytes        atomic.Uint64
+	packets        atomic.Uint64
+	initPackets    atomic.Uint64
+	respPackets    atomic.Uint64
+	dataPackets    atomic.Uint64
+	droppedPackets atomic.Uint64
+}
+
+func (s *sideState) recordInit(senderIdx uint32, now time.Time) {
+	s.mu.Lock()
+	s.lastInitIdx = senderIdx
+	s.lastInitAt = now
+	s.mu.Unlock()
+}
+
+func (s *sideState) matchInitTime(receiverIdx uint32, now time.Time) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastInitAt.IsZero() && s.lastInitIdx == receiverIdx && now.Sub(s.lastInitAt) <= initMatchWindow {
+		t := s.lastInitAt
+		s.lastInitAt = time.Time{}
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 type tokenBucket struct {
@@ -113,6 +203,11 @@ type tunnelWorker struct {
 	limiter *tokenBucket
 	closed  atomic.Bool
 	wg      sync.WaitGroup
+
+	hsMu            sync.RWMutex
+	lastHandshakeAt time.Time
+	handshakeRttMs  float64
+	handshakeCount  atomic.Uint64
 }
 
 // Engine manages all active Blind UDP Relay workers on the VPS.
@@ -159,10 +254,11 @@ func (e *Engine) StartTunnel(cfg TunnelConfig) error {
 	}
 
 	w := &tunnelWorker{
-		cfg:     cfg,
-		connA:   connA,
-		connB:   connB,
-		limiter: newTokenBucket(cfg.MaxBps),
+		cfg:            cfg,
+		connA:          connA,
+		connB:          connB,
+		limiter:        newTokenBucket(cfg.MaxBps),
+		handshakeRttMs: -1,
 	}
 	e.workers[cfg.ID] = w
 	e.mu.Unlock()
@@ -212,7 +308,11 @@ func (e *Engine) GetStats(id string) RelayStats {
 	w, ok := e.workers[id]
 	e.mu.RUnlock()
 	if !ok {
-		return RelayStats{}
+		return RelayStats{
+			Listening:      false,
+			HandshakeRttMs: -1,
+			Diagnosis:      DiagRelayDisabled,
+		}
 	}
 	return w.stats()
 }
@@ -226,6 +326,59 @@ func (e *Engine) AllStats() map[string]RelayStats {
 		out[id] = w.stats()
 	}
 	return out
+}
+
+// ProbeTunnel observes live WireGuard packet & handshake activity on relay id for up to window,
+// exiting early once bidirectional packet activity or a fresh handshake is detected.
+func (e *Engine) ProbeTunnel(ctx context.Context, id string, enabled bool, window time.Duration) ProbeResult {
+	start := time.Now()
+	before := e.GetStats(id)
+
+	if enabled && before.Listening && window > 0 {
+		deadline := time.NewTimer(window)
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer deadline.Stop()
+		defer ticker.Stop()
+
+	loop:
+		for {
+			select {
+			case <-ctx.Done():
+				break loop
+			case <-deadline.C:
+				break loop
+			case <-ticker.C:
+				cur := e.GetStats(id)
+				if cur.HandshakeCount > before.HandshakeCount ||
+					(cur.SideAPackets > before.SideAPackets && cur.SideBPackets > before.SideBPackets) {
+					break loop
+				}
+			}
+		}
+	}
+
+	after := e.GetStats(id)
+	after.Diagnosis = DiagnoseRelay(enabled, after)
+
+	var dA, dB, dH uint64
+	if after.SideAPackets >= before.SideAPackets {
+		dA = after.SideAPackets - before.SideAPackets
+	}
+	if after.SideBPackets >= before.SideBPackets {
+		dB = after.SideBPackets - before.SideBPackets
+	}
+	if after.HandshakeCount >= before.HandshakeCount {
+		dH = after.HandshakeCount - before.HandshakeCount
+	}
+
+	return ProbeResult{
+		CheckedAt:         time.Now().UTC().Format(time.RFC3339),
+		ProbeDurationMs:   time.Since(start).Milliseconds(),
+		DeltaSideAPackets: dA,
+		DeltaSideBPackets: dB,
+		DeltaHandshakes:   dH,
+		Stats:             after,
+	}
 }
 
 // Shutdown cleanly terminates all active UDP relay workers.
@@ -250,9 +403,22 @@ func (w *tunnelWorker) stop() {
 	w.wg.Wait()
 }
 
+func (w *tunnelWorker) recordHandshake(now time.Time, rttMs float64, hasRtt bool) {
+	w.hsMu.Lock()
+	w.lastHandshakeAt = now
+	if hasRtt {
+		w.handshakeRttMs = rttMs
+	}
+	w.hsMu.Unlock()
+	w.handshakeCount.Add(1)
+}
+
 func (w *tunnelWorker) stats() RelayStats {
 	now := time.Now()
-	var s RelayStats
+	s := RelayStats{
+		Listening:      !w.closed.Load(),
+		HandshakeRttMs: -1,
+	}
 
 	w.sideA.mu.RLock()
 	lastA := w.sideA.lastSeen
@@ -264,6 +430,10 @@ func (w *tunnelWorker) stats() RelayStats {
 	s.SideARxBytes = w.sideA.rxBytes.Load()
 	s.SideATxBytes = w.sideA.txBytes.Load()
 	s.SideAPackets = w.sideA.packets.Load()
+	s.SideAInitPackets = w.sideA.initPackets.Load()
+	s.SideARespPackets = w.sideA.respPackets.Load()
+	s.SideADataPackets = w.sideA.dataPackets.Load()
+	s.SideADroppedPackets = w.sideA.droppedPackets.Load()
 
 	w.sideB.mu.RLock()
 	lastB := w.sideB.lastSeen
@@ -275,7 +445,24 @@ func (w *tunnelWorker) stats() RelayStats {
 	s.SideBRxBytes = w.sideB.rxBytes.Load()
 	s.SideBTxBytes = w.sideB.txBytes.Load()
 	s.SideBPackets = w.sideB.packets.Load()
+	s.SideBInitPackets = w.sideB.initPackets.Load()
+	s.SideBRespPackets = w.sideB.respPackets.Load()
+	s.SideBDataPackets = w.sideB.dataPackets.Load()
+	s.SideBDroppedPackets = w.sideB.droppedPackets.Load()
 
+	w.hsMu.RLock()
+	lastHS := w.lastHandshakeAt
+	rtt := w.handshakeRttMs
+	w.hsMu.RUnlock()
+	s.HandshakeCount = w.handshakeCount.Load()
+	s.HandshakeRttMs = rtt
+	if !lastHS.IsZero() {
+		s.LastHandshakeAt = lastHS.UTC().Format(time.RFC3339)
+	}
+	s.HandshakeVerified = (!lastHS.IsZero() && now.Sub(lastHS) <= endpointConnectedWindow) ||
+		(s.SideAConnected && s.SideBConnected && s.SideADataPackets > 0 && s.SideBDataPackets > 0)
+
+	s.Diagnosis = DiagnoseRelay(w.cfg.Enabled, s)
 	return s
 }
 
@@ -296,21 +483,42 @@ func (w *tunnelWorker) pump(inConn, outConn *net.UDPConn, srcSide, dstSide *side
 		pktType, idx, ok := InspectWireGuardPacket(payload)
 		if !ok {
 			// Silently drop non-WireGuard scanner/junk packets.
+			srcSide.droppedPackets.Add(1)
 			continue
 		}
 
 		if !w.limiter.allow(n) {
+			srcSide.droppedPackets.Add(1)
 			continue
 		}
 
 		now := time.Now()
 		accepted := srcSide.acceptSource(srcAddr, pktType, idx, now)
 		if !accepted {
+			srcSide.droppedPackets.Add(1)
 			continue
 		}
 
 		srcSide.rxBytes.Add(uint64(n))
 		srcSide.packets.Add(1)
+		switch pktType {
+		case WGHandshakeInit:
+			srcSide.initPackets.Add(1)
+			srcSide.recordInit(idx, now)
+		case WGHandshakeResp:
+			srcSide.respPackets.Add(1)
+			if tInit, matched := dstSide.matchInitTime(idx, now); matched {
+				rttMs := math.Round(float64(now.Sub(tInit).Microseconds())/100.0) / 10.0
+				if rttMs < 0.1 {
+					rttMs = 0.1
+				}
+				w.recordHandshake(now, rttMs, true)
+			} else {
+				w.recordHandshake(now, -1, false)
+			}
+		case WGTransportData:
+			srcSide.dataPackets.Add(1)
+		}
 
 		dstAddr := dstSide.resolveDestination(pktType, idx, now)
 		if dstAddr == nil {

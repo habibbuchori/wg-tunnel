@@ -78,6 +78,7 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 	mux.HandleFunc("GET /api/relays", s.requireAuth(s.handleListRelays))
 	mux.HandleFunc("POST /api/relays", s.requireAuth(s.handleCreateRelay))
 	mux.HandleFunc("POST /api/relays/reconcile", s.requireAuth(s.handleReconcileRelays))
+	mux.HandleFunc("POST /api/relays/{id}/probe", s.requireAuth(s.handleProbeRelay))
 	mux.HandleFunc("PATCH /api/relays/{id}", s.requireAuth(s.handlePatchRelay))
 	mux.HandleFunc("DELETE /api/relays/{id}", s.requireAuth(s.handleDeleteRelay))
 
@@ -507,9 +508,17 @@ func (s *Server) handleListRelays(w http.ResponseWriter, r *http.Request, _ *ses
 	allStats := s.relay.AllStats()
 	items := make([]relayAPIResponse, 0, len(records))
 	for _, rec := range records {
+		st, ok := allStats[rec.ID]
+		if !ok {
+			st = relay.RelayStats{
+				Listening:      false,
+				HandshakeRttMs: -1,
+			}
+		}
+		st.Diagnosis = relay.DiagnoseRelay(rec.Enabled, st)
 		items = append(items, relayAPIResponse{
 			RelayRecord: rec,
-			Stats:       allStats[rec.ID],
+			Stats:       st,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -594,9 +603,11 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request, _ *se
 	}
 
 	_ = s.store.AddAuditLog("RELAY_CREATE", fmt.Sprintf("Relay %s allocated (%d <-> %d)", rec.ID[:min(8, len(rec.ID))], rec.PortA, rec.PortB))
+	st := s.relay.GetStats(rec.ID)
+	st.Diagnosis = relay.DiagnoseRelay(rec.Enabled, st)
 	writeJSON(w, http.StatusCreated, relayAPIResponse{
 		RelayRecord: *rec,
-		Stats:       s.relay.GetStats(rec.ID),
+		Stats:       st,
 	})
 }
 
@@ -706,9 +717,42 @@ func (s *Server) handlePatchRelay(w http.ResponseWriter, r *http.Request, _ *ses
 	}
 
 	_ = s.store.AddAuditLog("RELAY_TOGGLE", fmt.Sprintf("Relay %s enabled=%v", id[:min(8, len(id))], rec.Enabled))
+	st := s.relay.GetStats(rec.ID)
+	st.Diagnosis = relay.DiagnoseRelay(rec.Enabled, st)
 	writeJSON(w, http.StatusOK, relayAPIResponse{
 		RelayRecord: *rec,
-		Stats:       s.relay.GetStats(rec.ID),
+		Stats:       st,
+	})
+}
+
+func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request, _ *session) {
+	id := r.PathValue("id")
+	rec, err := s.store.GetRelay(id)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSONError(w, http.StatusNotFound, "relay not found")
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "database error")
+		return
+	}
+
+	window := 2 * time.Second
+	if !rec.Enabled {
+		window = 0
+	}
+	probe := s.relay.ProbeTunnel(r.Context(), rec.ID, rec.Enabled, window)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"relayId":           rec.ID,
+		"portA":             rec.PortA,
+		"portB":             rec.PortB,
+		"enabled":           rec.Enabled,
+		"checkedAt":         probe.CheckedAt,
+		"probeDurationMs":   probe.ProbeDurationMs,
+		"deltaSideAPackets": probe.DeltaSideAPackets,
+		"deltaSideBPackets": probe.DeltaSideBPackets,
+		"deltaHandshakes":   probe.DeltaHandshakes,
+		"stats":             probe.Stats,
 	})
 }
 

@@ -2,6 +2,7 @@ import type {
   AuditLogEntry,
   EncryptedVaultPayload,
   RelayInfo,
+  RelayProbeResult,
   ServerStatus,
 } from '../types/vault';
 
@@ -155,6 +156,10 @@ export const apiClient = {
 
   deleteRelay(id: string): Promise<{ deleted: boolean }> {
     return request(`/api/relays/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  probeRelay(id: string): Promise<RelayProbeResult> {
+    return request(`/api/relays/${encodeURIComponent(id)}/probe`, { method: 'POST' });
   },
 
   changePassword(payload: { currentPassword: string; totpCode: string; newPassword: string }): Promise<{ ok: boolean }> {

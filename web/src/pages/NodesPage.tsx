@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Activity,
   Edit3,
   KeyRound,
   Plus,
@@ -11,20 +12,24 @@ import {
 import { apiClient } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
 import { NodeModal } from '../components/NodeModal';
-import type { NodeItem, NodeRole } from '../types/vault';
+import { evaluateNodeStatus, formatRelativeTime } from '../generators/connectionStatus';
+import { formatBytes } from '../generators/networkUtils';
+import type { NodeItem, NodeRole, TunnelItem } from '../types/vault';
 
 interface NodesPageProps {
   onExportNode: (node: NodeItem) => void;
 }
 
 export function NodesPage({ onExportNode }: NodesPageProps) {
-  const { vault, saveVault, refreshRelays } = useApp();
+  const { vault, relays, saveVault, refreshRelays } = useApp();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | NodeRole>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingNode, setEditingNode] = useState<NodeItem | null>(null);
   const [deletingNode, setDeletingNode] = useState<NodeItem | null>(null);
+  const [probeContext, setProbeContext] = useState<{ tunnels: TunnelItem[]; initialId: string } | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
@@ -96,6 +101,36 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
     if (role === 'branch')
       return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
     return 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30';
+  };
+
+  const statusBadgeStyle = (state: ReturnType<typeof evaluateNodeStatus>['state']) => {
+    switch (state) {
+      case 'connected':
+        return {
+          wrap: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+          dot: 'bg-emerald-400 animate-pulse',
+        };
+      case 'partial':
+        return {
+          wrap: 'bg-amber-500/15 text-amber-300 border-amber-500/35',
+          dot: 'bg-amber-400',
+        };
+      case 'error':
+        return {
+          wrap: 'bg-rose-500/15 text-rose-300 border-rose-500/35',
+          dot: 'bg-rose-400',
+        };
+      case 'offline':
+        return {
+          wrap: 'bg-slate-800 text-slate-300 border-slate-700',
+          dot: 'bg-slate-500',
+        };
+      default:
+        return {
+          wrap: 'bg-slate-900 text-slate-500 border-slate-800',
+          dot: 'bg-slate-600',
+        };
+    }
   };
 
   return (
@@ -173,7 +208,7 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
               <thead>
                 <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400 bg-slate-900/90">
                   <th className="px-4 py-3">Node & Role</th>
-                  <th className="px-4 py-3">Platform</th>
+                  <th className="px-4 py-3">Status Koneksi</th>
                   <th className="px-4 py-3">Tunnel IP</th>
                   <th className="px-4 py-3">LAN Subnets</th>
                   <th className="px-4 py-3">Key / Peers</th>
@@ -182,9 +217,11 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
               </thead>
               <tbody className="divide-y divide-slate-800/80 text-sm">
                 {filteredNodes.map((node) => {
-                  const peerCount = vault.tunnels.filter(
+                  const attachedTunnels = vault.tunnels.filter(
                     (t) => t.nodeAId === node.id || t.nodeBId === node.id,
-                  ).length;
+                  );
+                  const conn = evaluateNodeStatus(node, vault, relays);
+                  const badge = statusBadgeStyle(conn.state);
                   return (
                     <tr key={node.id} className="hover:bg-slate-800/30 transition-colors">
                       <td className="px-4 py-3.5">
@@ -196,14 +233,29 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
                             {node.role}
                           </span>
                         </div>
-                        {node.notes && <p className="text-xs text-slate-500 mt-0.5">{node.notes}</p>}
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {node.platform === 'mikrotik_v7'
+                            ? 'MikroTik ROS v7'
+                            : node.platform === 'linux_server'
+                            ? 'Linux Server'
+                            : 'WireGuard Client'}
+                          {node.notes ? ` · ${node.notes}` : ''}
+                        </p>
                       </td>
-                      <td className="px-4 py-3.5 text-xs text-slate-300">
-                        {node.platform === 'mikrotik_v7'
-                          ? 'MikroTik ROS v7'
-                          : node.platform === 'linux_server'
-                          ? 'Linux Server'
-                          : 'WireGuard Client'}
+                      <td className="px-4 py-3.5">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border font-semibold ${badge.wrap}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                          {conn.label}
+                        </span>
+                        <div className="text-[11px] text-slate-500 mt-1 font-mono">
+                          {conn.totalTunnels === 0
+                            ? 'Buat tunnel dulu'
+                            : conn.lastSeen
+                            ? `Aktif ${formatRelativeTime(conn.lastSeen)} · ${formatBytes(conn.totalRxBytes + conn.totalTxBytes)}`
+                            : 'Belum ada paket masuk VPS'}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5 font-mono text-xs text-emerald-300">{node.tunnelIp}</td>
                       <td className="px-4 py-3.5 font-mono text-xs text-slate-300">
@@ -214,10 +266,28 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
                           <KeyRound className="w-3.5 h-3.5 text-amber-400" />
                           <span>{node.storePrivateKey ? 'Priv+Pub (E2EE)' : 'Pub Only'}</span>
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">{peerCount} tunnel terhubung</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {conn.activeTunnels}/{attachedTunnels.length} tunnel aktif
+                        </div>
                       </td>
                       <td className="px-4 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {attachedTunnels.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProbeContext({
+                                  tunnels: attachedTunnels,
+                                  initialId: attachedTunnels[0].id,
+                                })
+                              }
+                              title="Uji & diagnosa koneksi WireGuard secara live"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                            >
+                              <Activity className="w-3.5 h-3.5" />
+                              Cek
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onExportNode(node)}
@@ -263,6 +333,17 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
         onClose={() => setModalOpen(false)}
         onSave={handleSaveNode}
       />
+
+      {probeContext && (
+        <ConnectionProbeModal
+          tunnels={probeContext.tunnels}
+          initialTunnelId={probeContext.initialId}
+          vault={vault}
+          relays={relays}
+          onClose={() => setProbeContext(null)}
+          onRefreshRelays={refreshRelays}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(deletingNode)}

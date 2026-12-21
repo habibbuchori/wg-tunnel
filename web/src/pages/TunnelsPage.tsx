@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeftRight,
   Cable,
   Edit3,
@@ -11,7 +13,13 @@ import {
 import { apiClient } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
 import { TunnelModal, type TunnelFormInput } from '../components/TunnelModal';
+import {
+  evaluateTunnelDiagnosis,
+  formatRelativeTime,
+  formatRttMs,
+} from '../generators/connectionStatus';
 import { formatBytes } from '../generators/networkUtils';
 import type { TunnelItem } from '../types/vault';
 
@@ -20,6 +28,7 @@ export function TunnelsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTunnel, setEditingTunnel] = useState<TunnelItem | null>(null);
   const [deletingTunnel, setDeletingTunnel] = useState<TunnelItem | null>(null);
+  const [probingTunnel, setProbingTunnel] = useState<TunnelItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -127,14 +136,6 @@ export function TunnelsPage() {
     }
   };
 
-  const formatLastSeen = (iso?: string) => {
-    if (!iso) return 'belum ada paket';
-    const sec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-    if (sec < 60) return `${sec} dtk lalu`;
-    if (sec < 3600) return `${Math.floor(sec / 60)} mnt lalu`;
-    return `${Math.floor(sec / 3600)} jam lalu`;
-  };
-
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -198,6 +199,26 @@ export function TunnelsPage() {
             const isRunning = Boolean(tun.enabled && rel?.enabled);
             const sideAUp = Boolean(isRunning && stats?.sideAConnected);
             const sideBUp = Boolean(isRunning && stats?.sideBConnected);
+            const diag = evaluateTunnelDiagnosis(tun, stats, nodeA, nodeB, isRunning);
+            const rttLabel = formatRttMs(stats?.handshakeRttMs);
+
+            const badgeClass =
+              diag.severity === 'ok'
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                : diag.severity === 'warn'
+                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                : diag.severity === 'error'
+                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                : 'bg-slate-800 text-slate-300 border-slate-700';
+
+            const dotClass =
+              diag.severity === 'ok'
+                ? 'bg-emerald-400 animate-pulse'
+                : diag.severity === 'warn'
+                ? 'bg-amber-400'
+                : diag.severity === 'error'
+                ? 'bg-rose-400'
+                : 'bg-slate-500';
 
             return (
               <div
@@ -207,38 +228,20 @@ export function TunnelsPage() {
                 <div className="space-y-2.5 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
-                        !isRunning
-                          ? 'bg-slate-800 text-slate-400 border-slate-700'
-                          : sideAUp && sideBUp
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                          : sideAUp || sideBUp
-                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                          : 'bg-slate-800 text-slate-300 border-slate-700'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${badgeClass}`}
                     >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          !isRunning
-                            ? 'bg-slate-500'
-                            : sideAUp && sideBUp
-                            ? 'bg-emerald-400'
-                            : sideAUp || sideBUp
-                            ? 'bg-amber-400'
-                            : 'bg-slate-400'
-                        }`}
-                      />
-                      {!isRunning
-                        ? 'NONAKTIF'
-                        : sideAUp && sideBUp
-                        ? 'TERHUBUNG E2EE'
-                        : sideAUp || sideBUp
-                        ? 'MENUNGGU 1 SISI'
-                        : 'STANDBY (IDLE)'}
+                      <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />
+                      {diag.badgeLabel}
                     </span>
                     <span className="font-mono text-xs text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded">
                       VPS UDP {tun.portA} ↔ {tun.portB}
                     </span>
+                    {stats?.lastHandshakeAt && (
+                      <span className="text-[11px] text-emerald-300/90 font-mono">
+                        Handshake: {formatRelativeTime(stats.lastHandshakeAt)}
+                        {rttLabel ? ` (${rttLabel})` : ''}
+                      </span>
+                    )}
                     {tun.allowSpokeRoutingViaA && (
                       <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
                         Inter-Branch Hub
@@ -248,6 +251,20 @@ export function TunnelsPage() {
                       <span className="text-xs text-slate-400 truncate">{tun.description}</span>
                     )}
                   </div>
+
+                  {/* Inline Diagnostic Hint when not fully connected */}
+                  {isRunning && diag.severity !== 'ok' && (
+                    <div
+                      className={`px-3 py-2 rounded-lg text-xs flex items-start gap-2 border ${
+                        diag.severity === 'error'
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                          : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{diag.headline}</span>
+                    </div>
+                  )}
 
                   {/* Side A <-> Side B live telemetry */}
                   <div className="grid grid-cols-1 md:grid-cols-11 gap-2 items-center">
@@ -265,7 +282,11 @@ export function TunnelsPage() {
                       </div>
                       <div className="text-[11px] text-slate-500 mt-1 flex justify-between">
                         <span>RX {formatBytes(stats?.sideARxBytes ?? 0)} / TX {formatBytes(stats?.sideATxBytes ?? 0)}</span>
-                        <span>{formatLastSeen(stats?.sideALastSeen)}</span>
+                        <span>{formatRelativeTime(stats?.sideALastSeen)}</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 mt-1">
+                        Init:{stats?.sideAInitPackets ?? 0} · Resp:{stats?.sideARespPackets ?? 0} · Data:{stats?.sideADataPackets ?? 0}
+                        {(stats?.sideADroppedPackets ?? 0) > 0 ? ` · Drop:${stats?.sideADroppedPackets}` : ''}
                       </div>
                     </div>
 
@@ -287,7 +308,11 @@ export function TunnelsPage() {
                       </div>
                       <div className="text-[11px] text-slate-500 mt-1 flex justify-between">
                         <span>RX {formatBytes(stats?.sideBRxBytes ?? 0)} / TX {formatBytes(stats?.sideBTxBytes ?? 0)}</span>
-                        <span>{formatLastSeen(stats?.sideBLastSeen)}</span>
+                        <span>{formatRelativeTime(stats?.sideBLastSeen)}</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 mt-1">
+                        Init:{stats?.sideBInitPackets ?? 0} · Resp:{stats?.sideBRespPackets ?? 0} · Data:{stats?.sideBDataPackets ?? 0}
+                        {(stats?.sideBDroppedPackets ?? 0) > 0 ? ` · Drop:${stats?.sideBDroppedPackets}` : ''}
                       </div>
                     </div>
                   </div>
@@ -295,6 +320,14 @@ export function TunnelsPage() {
 
                 {/* Controls */}
                 <div className="flex lg:flex-col items-center justify-end gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setProbingTunnel(tun)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    Cek Koneksi
+                  </button>
                   <button
                     type="button"
                     disabled={busyId === tun.id}
@@ -344,6 +377,17 @@ export function TunnelsPage() {
         onClose={() => setModalOpen(false)}
         onSave={handleSaveTunnel}
       />
+
+      {probingTunnel && (
+        <ConnectionProbeModal
+          tunnels={[probingTunnel]}
+          initialTunnelId={probingTunnel.id}
+          vault={vault}
+          relays={relays}
+          onClose={() => setProbingTunnel(null)}
+          onRefreshRelays={refreshRelays}
+        />
+      )}
 
       <ConfirmDialog
         open={Boolean(deletingTunnel)}

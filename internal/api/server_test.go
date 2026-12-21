@@ -212,6 +212,28 @@ func TestFullSetupAuthVaultRelayLifecycle(t *testing.T) {
 		t.Fatalf("PATCH /api/relays failed: %d %s", rr.Code, rr.Body.String())
 	}
 
+	// Probe disabled relay -> 200 OK instant with RELAY_DISABLED
+	rr = doReq(srv, http.MethodPost, "/api/relays/"+created.ID+"/probe", remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/relays/{id}/probe failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var probeResp struct {
+		RelayID string `json:"relayId"`
+		Stats   struct {
+			Diagnosis string `json:"diagnosis"`
+		} `json:"stats"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &probeResp)
+	if probeResp.RelayID != created.ID || probeResp.Stats.Diagnosis != relay.DiagRelayDisabled {
+		t.Fatalf("unexpected probe response for disabled relay: %+v", probeResp)
+	}
+
+	// Probe nonexistent relay -> 404
+	rr = doReq(srv, http.MethodPost, "/api/relays/nonexistent-id/probe", remote, nil, cookies)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for nonexistent relay probe, got %d", rr.Code)
+	}
+
 	rr = doReq(srv, http.MethodDelete, "/api/relays/"+created.ID, remote, nil, cookies)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/relays failed: %d", rr.Code)
