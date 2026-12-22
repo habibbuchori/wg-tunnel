@@ -30,6 +30,7 @@ type Server struct {
 	cfg             *config.Config
 	store           *store.Store
 	relay           *relay.Engine
+	monitor         *relay.HealthMonitor
 	webFS           fs.FS // rooted at web/dist
 	certFingerprint string
 
@@ -82,6 +83,8 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 	mux.HandleFunc("PATCH /api/relays/{id}", s.requireAuth(s.handlePatchRelay))
 	mux.HandleFunc("DELETE /api/relays/{id}", s.requireAuth(s.handleDeleteRelay))
 
+	mux.HandleFunc("GET /api/monitoring/health", s.requireAuth(s.handleMonitoringHealth))
+
 	mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	mux.HandleFunc("POST /api/auth/recovery-codes/regenerate", s.requireAuth(s.handleRegenerateRecoveryCodes))
 	mux.HandleFunc("GET /api/security/audit", s.requireAuth(s.handleAuditLogs))
@@ -99,6 +102,11 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
+}
+
+// SetHealthMonitor attaches a running background HealthMonitor instance to the API server.
+func (s *Server) SetHealthMonitor(mon *relay.HealthMonitor) {
+	s.monitor = mon
 }
 
 func (s *Server) withRateLimit(next http.HandlerFunc) http.HandlerFunc {
@@ -510,10 +518,7 @@ func (s *Server) handleListRelays(w http.ResponseWriter, r *http.Request, _ *ses
 	for _, rec := range records {
 		st, ok := allStats[rec.ID]
 		if !ok {
-			st = relay.RelayStats{
-				Listening:      false,
-				HandshakeRttMs: -1,
-			}
+			st = relay.EmptyRelayStats("")
 		}
 		st.Diagnosis = relay.DiagnoseRelay(rec.Enabled, st)
 		items = append(items, relayAPIResponse{
@@ -716,6 +721,10 @@ func (s *Server) handlePatchRelay(w http.ResponseWriter, r *http.Request, _ *ses
 		return
 	}
 
+	if !rec.Enabled && s.monitor != nil {
+		s.monitor.OnRelayDisabled(rec.ID)
+	}
+
 	_ = s.store.AddAuditLog("RELAY_TOGGLE", fmt.Sprintf("Relay %s enabled=%v", id[:min(8, len(id))], rec.Enabled))
 	st := s.relay.GetStats(rec.ID)
 	st.Diagnosis = relay.DiagnoseRelay(rec.Enabled, st)
@@ -759,6 +768,9 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request, _ *ses
 func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request, _ *session) {
 	id := r.PathValue("id")
 	s.relay.StopTunnel(id)
+	if s.monitor != nil {
+		s.monitor.OnRelayDeleted(id)
+	}
 	if err := s.store.DeleteRelay(id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSONError(w, http.StatusNotFound, "relay not found")
@@ -769,6 +781,22 @@ func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request, _ *se
 	}
 	_ = s.store.AddAuditLog("RELAY_DELETE", fmt.Sprintf("Relay %s deleted", id[:min(8, len(id))]))
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleMonitoringHealth(w http.ResponseWriter, r *http.Request, _ *session) {
+	rangeKey := strings.TrimSpace(r.URL.Query().Get("range"))
+	relayID := strings.TrimSpace(r.URL.Query().Get("relayId"))
+
+	mon := s.monitor
+	if mon == nil {
+		mon = relay.NewHealthMonitor(s.relay, s.store)
+	}
+	report, err := mon.BuildHealthReport(rangeKey, relayID, time.Now())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load monitoring health report")
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, sess *session) {

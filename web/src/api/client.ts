@@ -1,6 +1,8 @@
 import type {
   AuditLogEntry,
   EncryptedVaultPayload,
+  MonitoringHealthResponse,
+  MonitoringRange,
   RelayInfo,
   RelayProbeResult,
   ServerStatus,
@@ -160,6 +162,15 @@ export const apiClient = {
 
   probeRelay(id: string): Promise<RelayProbeResult> {
     return request(`/api/relays/${encodeURIComponent(id)}/probe`, { method: 'POST' });
+  },
+
+  getMonitoringHealth(
+    range: MonitoringRange = '24h',
+    relayId?: string,
+  ): Promise<MonitoringHealthResponse> {
+    const params = new URLSearchParams({ range });
+    if (relayId) params.set('relayId', relayId);
+    return request<MonitoringHealthResponse>(`/api/monitoring/health?${params.toString()}`);
   },
 
   changePassword(payload: { currentPassword: string; totpCode: string; newPassword: string }): Promise<{ ok: boolean }> {

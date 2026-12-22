@@ -56,6 +56,39 @@ type AuditLog struct {
 	CreatedAt string `json:"createdAt"`
 }
 
+// HealthBucket stores strictly anonymous per-(relay_id, side) time-series telemetry.
+// Zero node names, peer IP addresses, or WireGuard keys are ever stored.
+type HealthBucket struct {
+	RelayID       string  `json:"relayId"`
+	Side          string  `json:"side"` // "A" or "B"
+	Granularity   int64   `json:"granularity,omitempty"`
+	BucketTS      int64   `json:"bucketTs"`
+	SamplesTotal  int     `json:"samplesTotal"`
+	SamplesOnline int     `json:"samplesOnline"`
+	RttSumMs      float64 `json:"rttSumMs"`
+	RttCount      int     `json:"rttCount"`
+	RttMinMs      float64 `json:"rttMinMs"`
+	RttMaxMs      float64 `json:"rttMaxMs"`
+	JitterSumMs   float64 `json:"jitterSumMs"`
+	JitterCount   int     `json:"jitterCount"`
+	RxDataPkts    int64   `json:"rxDataPkts"`
+	LostPkts      int64   `json:"lostPkts"`
+	RoamCount     int64   `json:"roamCount"`
+	RxBytes       int64   `json:"rxBytes"`
+	TxBytes       int64   `json:"txBytes"`
+}
+
+// OutageEvent records an anonymous connectivity outage transition on (relay_id, side).
+// EndedAt == 0 indicates the outage is currently ongoing.
+type OutageEvent struct {
+	ID          int64  `json:"id"`
+	RelayID     string `json:"relayId"`
+	Side        string `json:"side"`
+	StartedAt   int64  `json:"startedAt"`
+	EndedAt     int64  `json:"endedAt"`
+	DurationSec int64  `json:"durationSec"`
+}
+
 // Store wraps pure-Go SQLite persistence.
 // It stores ONLY encrypted vault blobs, admin auth records, opaque relay port pairs,
 // and minimal security audit events — zero plaintext VPN keys or node metadata.
@@ -141,6 +174,43 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	detail TEXT NOT NULL,
 	created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS relay_health_buckets (
+	relay_id TEXT NOT NULL,
+	side TEXT NOT NULL CHECK (side IN ('A', 'B')),
+	granularity INTEGER NOT NULL DEFAULT 60,
+	bucket_ts INTEGER NOT NULL,
+	samples_total INTEGER NOT NULL DEFAULT 0,
+	samples_online INTEGER NOT NULL DEFAULT 0,
+	rtt_sum_ms REAL NOT NULL DEFAULT 0,
+	rtt_count INTEGER NOT NULL DEFAULT 0,
+	rtt_min_ms REAL NOT NULL DEFAULT -1,
+	rtt_max_ms REAL NOT NULL DEFAULT -1,
+	jitter_sum_ms REAL NOT NULL DEFAULT 0,
+	jitter_count INTEGER NOT NULL DEFAULT 0,
+	rx_data_pkts INTEGER NOT NULL DEFAULT 0,
+	lost_pkts INTEGER NOT NULL DEFAULT 0,
+	roam_count INTEGER NOT NULL DEFAULT 0,
+	rx_bytes INTEGER NOT NULL DEFAULT 0,
+	tx_bytes INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (relay_id, side, granularity, bucket_ts),
+	FOREIGN KEY (relay_id) REFERENCES relays(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_health_buckets_ts ON relay_health_buckets(bucket_ts);
+
+CREATE TABLE IF NOT EXISTS relay_outages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	relay_id TEXT NOT NULL,
+	side TEXT NOT NULL CHECK (side IN ('A', 'B')),
+	started_at INTEGER NOT NULL,
+	ended_at INTEGER NOT NULL DEFAULT 0,
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	FOREIGN KEY (relay_id) REFERENCES relays(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_outages_relay_side ON relay_outages(relay_id, side, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_relay_outages_started ON relay_outages(started_at DESC);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -483,4 +553,334 @@ func (s *Store) ListAuditLogs(limit int) ([]AuditLog, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// UpsertHealthBuckets atomically merges a batch of anonymous per-side health buckets.
+func (s *Store) UpsertHealthBuckets(buckets []HealthBucket) error {
+	if len(buckets) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO relay_health_buckets (
+			relay_id, side, granularity, bucket_ts,
+			samples_total, samples_online,
+			rtt_sum_ms, rtt_count, rtt_min_ms, rtt_max_ms,
+			jitter_sum_ms, jitter_count,
+			rx_data_pkts, lost_pkts, roam_count, rx_bytes, tx_bytes
+		)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM relays WHERE id = ?)
+		ON CONFLICT(relay_id, side, granularity, bucket_ts) DO UPDATE SET
+			samples_total = samples_total + excluded.samples_total,
+			samples_online = samples_online + excluded.samples_online,
+			rtt_sum_ms = rtt_sum_ms + excluded.rtt_sum_ms,
+			rtt_count = rtt_count + excluded.rtt_count,
+			rtt_min_ms = CASE
+				WHEN rtt_count = 0 OR rtt_min_ms < 0 THEN excluded.rtt_min_ms
+				WHEN excluded.rtt_count = 0 OR excluded.rtt_min_ms < 0 THEN rtt_min_ms
+				ELSE MIN(rtt_min_ms, excluded.rtt_min_ms)
+			END,
+			rtt_max_ms = CASE
+				WHEN rtt_count = 0 OR rtt_max_ms < 0 THEN excluded.rtt_max_ms
+				WHEN excluded.rtt_count = 0 OR excluded.rtt_max_ms < 0 THEN rtt_max_ms
+				ELSE MAX(rtt_max_ms, excluded.rtt_max_ms)
+			END,
+			jitter_sum_ms = jitter_sum_ms + excluded.jitter_sum_ms,
+			jitter_count = jitter_count + excluded.jitter_count,
+			rx_data_pkts = rx_data_pkts + excluded.rx_data_pkts,
+			lost_pkts = lost_pkts + excluded.lost_pkts,
+			roam_count = roam_count + excluded.roam_count,
+			rx_bytes = rx_bytes + excluded.rx_bytes,
+			tx_bytes = tx_bytes + excluded.tx_bytes
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, b := range buckets {
+		gran := b.Granularity
+		if gran <= 0 {
+			gran = 60
+		}
+		if _, err = stmt.Exec(
+			b.RelayID, b.Side, gran, b.BucketTS,
+			b.SamplesTotal, b.SamplesOnline,
+			b.RttSumMs, b.RttCount, b.RttMinMs, b.RttMaxMs,
+			b.JitterSumMs, b.JitterCount,
+			b.RxDataPkts, b.LostPkts, b.RoamCount, b.RxBytes, b.TxBytes,
+			b.RelayID,
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// RecordOutageStart idempotently records an ongoing outage on (relayID, side).
+func (s *Store) RecordOutageStart(relayID, side string, startedAt int64) error {
+	_, err := s.db.Exec(`
+		INSERT INTO relay_outages (relay_id, side, started_at, ended_at, duration_sec)
+		SELECT ?, ?, ?, 0, 0
+		WHERE EXISTS (SELECT 1 FROM relays WHERE id = ?)
+		  AND NOT EXISTS (
+			SELECT 1 FROM relay_outages WHERE relay_id = ? AND side = ? AND ended_at = 0
+		  )`,
+		relayID, side, startedAt, relayID, relayID, side,
+	)
+	return err
+}
+
+// ResolveOpenOutage closes any ongoing outage on (relayID, side) at endedAt.
+func (s *Store) ResolveOpenOutage(relayID, side string, endedAt int64) error {
+	_, err := s.db.Exec(`
+		UPDATE relay_outages
+		SET ended_at = ?,
+		    duration_sec = CASE WHEN ? > started_at THEN (? - started_at) ELSE 1 END
+		WHERE relay_id = ? AND side = ? AND ended_at = 0`,
+		endedAt, endedAt, endedAt, relayID, side,
+	)
+	return err
+}
+
+// ListOpenOutages returns a map of "relayID:side" -> startedAt for all ongoing outages.
+func (s *Store) ListOpenOutages() (map[string]int64, error) {
+	rows, err := s.db.Query(`SELECT relay_id, side, started_at FROM relay_outages WHERE ended_at = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64)
+	for rows.Next() {
+		var relayID, side string
+		var startedAt int64
+		if err := rows.Scan(&relayID, &side, &startedAt); err != nil {
+			return nil, err
+		}
+		out[relayID+":"+side] = startedAt
+	}
+	return out, rows.Err()
+}
+
+// ListSeenRelaySides returns a map of "relayID:side" -> true for sides previously observed online.
+func (s *Store) ListSeenRelaySides() (map[string]bool, error) {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT relay_id, side
+		FROM relay_health_buckets
+		WHERE samples_online > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]bool)
+	for rows.Next() {
+		var relayID, side string
+		if err := rows.Scan(&relayID, &side); err != nil {
+			return nil, err
+		}
+		out[relayID+":"+side] = true
+	}
+	return out, rows.Err()
+}
+
+// QueryAggregatedHealthBuckets aggregates stored health buckets into stepSec intervals since sinceTs.
+func (s *Store) QueryAggregatedHealthBuckets(sinceTs, stepSec int64, relayID string) ([]HealthBucket, error) {
+	if stepSec <= 0 {
+		stepSec = 60
+	}
+
+	query := `
+		SELECT
+			relay_id,
+			side,
+			(bucket_ts / ?) * ? AS slot_ts,
+			SUM(samples_total),
+			SUM(samples_online),
+			SUM(rtt_sum_ms),
+			SUM(rtt_count),
+			COALESCE(MIN(CASE WHEN rtt_count > 0 AND rtt_min_ms >= 0 THEN rtt_min_ms END), -1),
+			COALESCE(MAX(CASE WHEN rtt_count > 0 AND rtt_max_ms >= 0 THEN rtt_max_ms END), -1),
+			SUM(jitter_sum_ms),
+			SUM(jitter_count),
+			SUM(rx_data_pkts),
+			SUM(lost_pkts),
+			SUM(roam_count),
+			SUM(rx_bytes),
+			SUM(tx_bytes)
+		FROM relay_health_buckets
+		WHERE bucket_ts >= ?`
+
+	args := []any{stepSec, stepSec, sinceTs}
+	if relayID != "" {
+		query += ` AND relay_id = ?`
+		args = append(args, relayID)
+	}
+	query += ` GROUP BY relay_id, side, slot_ts ORDER BY slot_ts ASC`
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]HealthBucket, 0)
+	for rows.Next() {
+		var b HealthBucket
+		if err := rows.Scan(
+			&b.RelayID,
+			&b.Side,
+			&b.BucketTS,
+			&b.SamplesTotal,
+			&b.SamplesOnline,
+			&b.RttSumMs,
+			&b.RttCount,
+			&b.RttMinMs,
+			&b.RttMaxMs,
+			&b.JitterSumMs,
+			&b.JitterCount,
+			&b.RxDataPkts,
+			&b.LostPkts,
+			&b.RoamCount,
+			&b.RxBytes,
+			&b.TxBytes,
+		); err != nil {
+			return nil, err
+		}
+		b.Granularity = stepSec
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// QueryOutages returns outage events overlapping [sinceTs, now] (including ongoing outages).
+func (s *Store) QueryOutages(sinceTs int64, relayID string, limit int) ([]OutageEvent, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+
+	query := `
+		SELECT id, relay_id, side, started_at, ended_at, duration_sec
+		FROM relay_outages
+		WHERE (started_at >= ? OR ended_at = 0 OR ended_at >= ?)`
+	args := []any{sinceTs, sinceTs}
+	if relayID != "" {
+		query += ` AND relay_id = ?`
+		args = append(args, relayID)
+	}
+	query += ` ORDER BY started_at DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]OutageEvent, 0)
+	for rows.Next() {
+		var ev OutageEvent
+		if err := rows.Scan(&ev.ID, &ev.RelayID, &ev.Side, &ev.StartedAt, &ev.EndedAt, &ev.DurationSec); err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// RollupAndPruneHealthData atomically rolls up 60s buckets older than rollupBeforeTs into 900s buckets
+// and prunes expired buckets (< bucketCutoffTs) and resolved outages (< outageCutoffTs).
+func (s *Store) RollupAndPruneHealthData(rollupBeforeTs, bucketCutoffTs, outageCutoffTs int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	alignedRollup := (rollupBeforeTs / 900) * 900
+	if _, err = tx.Exec(`
+		INSERT INTO relay_health_buckets (
+			relay_id, side, granularity, bucket_ts,
+			samples_total, samples_online,
+			rtt_sum_ms, rtt_count, rtt_min_ms, rtt_max_ms,
+			jitter_sum_ms, jitter_count,
+			rx_data_pkts, lost_pkts, roam_count, rx_bytes, tx_bytes
+		)
+		SELECT
+			relay_id,
+			side,
+			900,
+			(bucket_ts / 900) * 900 AS slot_ts,
+			SUM(samples_total),
+			SUM(samples_online),
+			SUM(rtt_sum_ms),
+			SUM(rtt_count),
+			COALESCE(MIN(CASE WHEN rtt_count > 0 AND rtt_min_ms >= 0 THEN rtt_min_ms END), -1),
+			COALESCE(MAX(CASE WHEN rtt_count > 0 AND rtt_max_ms >= 0 THEN rtt_max_ms END), -1),
+			SUM(jitter_sum_ms),
+			SUM(jitter_count),
+			SUM(rx_data_pkts),
+			SUM(lost_pkts),
+			SUM(roam_count),
+			SUM(rx_bytes),
+			SUM(tx_bytes)
+		FROM relay_health_buckets
+		WHERE granularity = 60 AND bucket_ts < ?
+		GROUP BY relay_id, side, slot_ts
+		ON CONFLICT(relay_id, side, granularity, bucket_ts) DO UPDATE SET
+			samples_total = samples_total + excluded.samples_total,
+			samples_online = samples_online + excluded.samples_online,
+			rtt_sum_ms = rtt_sum_ms + excluded.rtt_sum_ms,
+			rtt_count = rtt_count + excluded.rtt_count,
+			rtt_min_ms = CASE
+				WHEN rtt_count = 0 OR rtt_min_ms < 0 THEN excluded.rtt_min_ms
+				WHEN excluded.rtt_count = 0 OR excluded.rtt_min_ms < 0 THEN rtt_min_ms
+				ELSE MIN(rtt_min_ms, excluded.rtt_min_ms)
+			END,
+			rtt_max_ms = CASE
+				WHEN rtt_count = 0 OR rtt_max_ms < 0 THEN excluded.rtt_max_ms
+				WHEN excluded.rtt_count = 0 OR excluded.rtt_max_ms < 0 THEN rtt_max_ms
+				ELSE MAX(rtt_max_ms, excluded.rtt_max_ms)
+			END,
+			jitter_sum_ms = jitter_sum_ms + excluded.jitter_sum_ms,
+			jitter_count = jitter_count + excluded.jitter_count,
+			rx_data_pkts = rx_data_pkts + excluded.rx_data_pkts,
+			lost_pkts = lost_pkts + excluded.lost_pkts,
+			roam_count = roam_count + excluded.roam_count,
+			rx_bytes = rx_bytes + excluded.rx_bytes,
+			tx_bytes = tx_bytes + excluded.tx_bytes`,
+		alignedRollup,
+	); err != nil {
+		return err
+	}
+
+	if _, err = tx.Exec(`DELETE FROM relay_health_buckets WHERE granularity = 60 AND bucket_ts < ?`, alignedRollup); err != nil {
+		return err
+	}
+
+	if _, err = tx.Exec(`DELETE FROM relay_health_buckets WHERE bucket_ts < ?`, bucketCutoffTs); err != nil {
+		return err
+	}
+
+	if _, err = tx.Exec(`DELETE FROM relay_outages WHERE ended_at > 0 AND ended_at < ?`, outageCutoffTs); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }

@@ -93,6 +93,9 @@ func runServe(args []string) {
 	eng := relay.NewEngine(cfg.RelayBindIP)
 	defer eng.Shutdown()
 
+	mon := relay.NewHealthMonitor(eng, st)
+	defer mon.Stop()
+
 	// Restore enabled opaque relays into the Blind UDP Relay Engine on boot
 	relays, err := st.ListRelays()
 	if err != nil {
@@ -116,10 +119,13 @@ func runServe(args []string) {
 		activeCount++
 	}
 
+	mon.Start()
+
 	apiSrv, err := api.NewServer(cfg, st, eng, wgpanel.WebDistFS, fingerprint)
 	if err != nil {
 		log.Fatalf("Failed to build API server: %v", err)
 	}
+	apiSrv.SetHealthMonitor(mon)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -160,6 +166,7 @@ func runServe(args []string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
+		mon.Stop()
 		eng.Shutdown()
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

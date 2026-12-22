@@ -126,3 +126,85 @@ func TestRelayCRUDAndPortAllocation(t *testing.T) {
 		t.Fatalf("unexpected audit logs: %+v err=%v", logs, err)
 	}
 }
+
+func TestHealthBucketsRollupAndOutages(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := s.CreateRelay(RelayRecord{ID: "rel-h1", PortA: 40010, PortB: 45010, Enabled: true}); err != nil {
+		t.Fatalf("CreateRelay failed: %v", err)
+	}
+
+	// Base timestamp aligned to 900s boundary
+	oldSlot := int64(1700000100/900) * 900
+	recentSlot := oldSlot + 26*3600 // 26h later
+
+	// Upsert two 60s buckets in same old 900s window + one recent 60s bucket
+	if err := s.UpsertHealthBuckets([]HealthBucket{
+		{
+			RelayID: "rel-h1", Side: "A", Granularity: 60, BucketTS: oldSlot + 60,
+			SamplesTotal: 4, SamplesOnline: 4,
+			RttSumMs: 20, RttCount: 2, RttMinMs: 8, RttMaxMs: 12,
+			JitterSumMs: 2, JitterCount: 2, RxDataPkts: 100, LostPkts: 2, RoamCount: 1,
+		},
+		{
+			RelayID: "rel-h1", Side: "A", Granularity: 60, BucketTS: oldSlot + 120,
+			SamplesTotal: 4, SamplesOnline: 2,
+			RttSumMs: 30, RttCount: 1, RttMinMs: 30, RttMaxMs: 30,
+			RxDataPkts: 50, LostPkts: 3, RoamCount: 0,
+		},
+		{
+			RelayID: "rel-h1", Side: "A", Granularity: 60, BucketTS: recentSlot,
+			SamplesTotal: 4, SamplesOnline: 4,
+			RttSumMs: 10, RttCount: 1, RttMinMs: 10, RttMaxMs: 10,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertHealthBuckets failed: %v", err)
+	}
+
+	// Record & resolve outage (idempotent duplicate start must not create second row)
+	if err := s.RecordOutageStart("rel-h1", "A", recentSlot-300); err != nil {
+		t.Fatalf("RecordOutageStart failed: %v", err)
+	}
+	if err := s.RecordOutageStart("rel-h1", "A", recentSlot-200); err != nil {
+		t.Fatalf("duplicate RecordOutageStart failed: %v", err)
+	}
+	open, err := s.ListOpenOutages()
+	if err != nil || open["rel-h1:A"] != recentSlot-300 {
+		t.Fatalf("unexpected open outages: %+v err=%v", open, err)
+	}
+	if err := s.ResolveOpenOutage("rel-h1", "A", recentSlot-120); err != nil {
+		t.Fatalf("ResolveOpenOutage failed: %v", err)
+	}
+
+	outages, err := s.QueryOutages(recentSlot-3600, "rel-h1", 50)
+	if err != nil || len(outages) != 1 || outages[0].DurationSec != 180 {
+		t.Fatalf("unexpected resolved outages: %+v err=%v", outages, err)
+	}
+
+	// Rollup 60s buckets older than recentSlot-24h into 900s
+	if err := s.RollupAndPruneHealthData(recentSlot-24*3600, oldSlot-3600, oldSlot-3600); err != nil {
+		t.Fatalf("RollupAndPruneHealthData failed: %v", err)
+	}
+
+	agg, err := s.QueryAggregatedHealthBuckets(oldSlot, 900, "rel-h1")
+	if err != nil || len(agg) != 2 {
+		t.Fatalf("expected 2 aggregated buckets (old rolled-up + recent), got %+v err=%v", agg, err)
+	}
+	if agg[0].SamplesTotal != 8 || agg[0].SamplesOnline != 6 || agg[0].RttMinMs != 8 || agg[0].RttMaxMs != 30 || agg[0].LostPkts != 5 {
+		t.Fatalf("unexpected rolled-up bucket values: %+v", agg[0])
+	}
+
+	// Deleting relay must cascade delete buckets and outages
+	if err := s.DeleteRelay("rel-h1"); err != nil {
+		t.Fatalf("DeleteRelay failed: %v", err)
+	}
+	aggAfter, _ := s.QueryAggregatedHealthBuckets(oldSlot, 900, "rel-h1")
+	outAfter, _ := s.QueryOutages(0, "rel-h1", 50)
+	if len(aggAfter) != 0 || len(outAfter) != 0 {
+		t.Fatalf("expected cascade delete of health data, got buckets=%d outages=%d", len(aggAfter), len(outAfter))
+	}
+}

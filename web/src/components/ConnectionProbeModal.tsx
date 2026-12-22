@@ -16,6 +16,7 @@ import {
   formatRelativeTime,
   formatRttMs,
 } from '../generators/connectionStatus';
+import { formatLossPct } from '../generators/nodeMonitoring';
 import { formatBytes } from '../generators/networkUtils';
 import type { RelayInfo, RelayProbeResult, TunnelItem, VaultData } from '../types/vault';
 
@@ -234,6 +235,17 @@ export function ConnectionProbeModal({
               <span className="text-right font-mono text-zinc-200">{stats?.sideARespPackets ?? 0}</span>
               <span>Data Terenkripsi (T4):</span>
               <span className="text-right font-mono text-emerald-300">{stats?.sideADataPackets ?? 0}</span>
+              <span>Latensi ↔ VPS / Jitter:</span>
+              <span className="text-right font-mono text-sky-300">
+                {formatRttMs(stats?.sideARttMs) ?? '—'}
+                {stats?.sideAJitterMs !== undefined && stats.sideAJitterMs >= 0
+                  ? ` (±${stats.sideAJitterMs.toFixed(1)} ms)`
+                  : ''}
+              </span>
+              <span>Packet Loss / Roam IP:</span>
+              <span className="text-right font-mono text-zinc-200">
+                {formatLossPct(stats?.sideALossPct)} · {stats?.sideARoamCount ?? 0}x
+              </span>
               <span>Drop / Non-WG:</span>
               <span className="text-right font-mono text-amber-300">{stats?.sideADroppedPackets ?? 0}</span>
               <span>RX / TX:</span>
@@ -268,6 +280,17 @@ export function ConnectionProbeModal({
               <span className="text-right font-mono text-zinc-200">{stats?.sideBRespPackets ?? 0}</span>
               <span>Data Terenkripsi (T4):</span>
               <span className="text-right font-mono text-emerald-300">{stats?.sideBDataPackets ?? 0}</span>
+              <span>Latensi ↔ VPS / Jitter:</span>
+              <span className="text-right font-mono text-sky-300">
+                {formatRttMs(stats?.sideBRttMs) ?? '—'}
+                {stats?.sideBJitterMs !== undefined && stats.sideBJitterMs >= 0
+                  ? ` (±${stats.sideBJitterMs.toFixed(1)} ms)`
+                  : ''}
+              </span>
+              <span>Packet Loss / Roam IP:</span>
+              <span className="text-right font-mono text-zinc-200">
+                {formatLossPct(stats?.sideBLossPct)} · {stats?.sideBRoamCount ?? 0}x
+              </span>
               <span>Drop / Non-WG:</span>
               <span className="text-right font-mono text-amber-300">{stats?.sideBDroppedPackets ?? 0}</span>
               <span>RX / TX:</span>

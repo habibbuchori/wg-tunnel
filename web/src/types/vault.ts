@@ -103,6 +103,12 @@ export interface RelayStats {
   sideARespPackets: number;
   sideADataPackets: number;
   sideADroppedPackets: number;
+  sideARttMs?: number;
+  sideAJitterMs?: number;
+  sideALossPct?: number;
+  sideALostPackets?: number;
+  sideAReorderedPackets?: number;
+  sideARoamCount?: number;
 
   sideBConnected: boolean;
   sideBLastSeen?: string;
@@ -113,6 +119,80 @@ export interface RelayStats {
   sideBRespPackets: number;
   sideBDataPackets: number;
   sideBDroppedPackets: number;
+  sideBRttMs?: number;
+  sideBJitterMs?: number;
+  sideBLossPct?: number;
+  sideBLostPackets?: number;
+  sideBReorderedPackets?: number;
+  sideBRoamCount?: number;
+}
+
+export type MonitoringRange = '1h' | '6h' | '24h' | '7d';
+
+export interface HealthBucketPoint {
+  bucketTs: number;
+  samplesTotal: number;
+  samplesOnline: number;
+  avgRttMs: number;
+  minRttMs: number;
+  maxRttMs: number;
+  avgJitterMs: number;
+  lossPct: number;
+  rxDataPkts: number;
+  lostPkts: number;
+  roamCount: number;
+  rxBytes: number;
+  txBytes: number;
+}
+
+export interface RelaySideHealth {
+  relayId: string;
+  side: 'A' | 'B';
+  enabled: boolean;
+  online: boolean;
+  everSeen: boolean;
+  lastSeen?: string;
+  currentRttMs: number;
+  currentJitterMs: number;
+  currentLossPct: number;
+  uptimePct: number;
+  samplesTotal: number;
+  samplesOnline: number;
+  avgRttMs: number;
+  minRttMs: number;
+  maxRttMs: number;
+  avgJitterMs: number;
+  lossPct: number;
+  rxDataPkts: number;
+  lostPkts: number;
+  roamCount: number;
+  rxBytes: number;
+  txBytes: number;
+  outageCount: number;
+  totalDowntimeSec: number;
+  longestOutageSec: number;
+  lastDownAt: number;
+  ongoingOutageSec: number;
+  buckets: HealthBucketPoint[];
+}
+
+export interface RelayOutageEvent {
+  id: number;
+  relayId: string;
+  side: 'A' | 'B';
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+}
+
+export interface MonitoringHealthResponse {
+  range: MonitoringRange;
+  sinceTs: number;
+  nowTs: number;
+  bucketSec: number;
+  onlineThresholdSec: number;
+  sides: RelaySideHealth[];
+  outages: RelayOutageEvent[];
 }
 
 export interface RelayProbeResult {

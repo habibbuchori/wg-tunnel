@@ -28,9 +28,10 @@ import type { NavTab } from '../components/Layout';
 interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
   onExportNode: (node: NodeItem) => void;
+  onOpenMonitoring?: (nodeId?: string) => void;
 }
 
-export function DashboardPage({ onNavigate, onExportNode }: DashboardPageProps) {
+export function DashboardPage({ onNavigate, onExportNode, onOpenMonitoring }: DashboardPageProps) {
   const {
     vault,
     relays,
@@ -99,6 +100,13 @@ export function DashboardPage({ onNavigate, onExportNode }: DashboardPageProps) 
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => (onOpenMonitoring ? onOpenMonitoring() : onNavigate('monitoring'))}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+          >
+            <Activity className="w-3.5 h-3.5 text-sky-400" />
+            Monitoring Node
+          </button>
           <button
             onClick={() => onNavigate('nodes')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"

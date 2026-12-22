@@ -6,6 +6,7 @@ import { Layout, type NavTab } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { LoginPage } from './pages/LoginPage';
+import { MonitoringPage } from './pages/MonitoringPage';
 import { NodesPage } from './pages/NodesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SetupWizard } from './pages/SetupWizard';
@@ -15,7 +16,7 @@ import type { NodeItem } from './types/vault';
 
 function readHashTab(): NavTab {
   const h = window.location.hash.replace(/^#\/?/, '');
-  if (h === 'groups' || h === 'nodes' || h === 'tunnels' || h === 'settings') return h;
+  if (h === 'monitoring' || h === 'groups' || h === 'nodes' || h === 'tunnels' || h === 'settings') return h;
   return 'dashboard';
 }
 
@@ -24,6 +25,7 @@ function MainApp() {
   const [activeTab, setActiveTab] = useState<NavTab>(readHashTab);
   const [exportNode, setExportNode] = useState<NodeItem | null>(null);
   const [exportInitialTab, setExportInitialTab] = useState<ExportTab | undefined>(undefined);
+  const [monitoringNodeId, setMonitoringNodeId] = useState<string | null>(null);
 
   useEffect(() => {
     const onHash = () => setActiveTab(readHashTab());
@@ -81,16 +83,33 @@ function MainApp() {
     setExportNode(node);
   };
 
+  const openMonitoring = (nodeId?: string) => {
+    setMonitoringNodeId(nodeId ?? null);
+    navigate('monitoring');
+  };
+
   return (
     <>
       <Layout activeTab={activeTab} onSelectTab={navigate}>
         {activeTab === 'dashboard' && (
-          <DashboardPage onNavigate={navigate} onExportNode={(n) => openExport(n)} />
+          <DashboardPage
+            onNavigate={navigate}
+            onExportNode={(n) => openExport(n)}
+            onOpenMonitoring={openMonitoring}
+          />
+        )}
+        {activeTab === 'monitoring' && (
+          <MonitoringPage
+            initialNodeId={monitoringNodeId}
+            onClearInitialNode={() => setMonitoringNodeId(null)}
+          />
         )}
         {activeTab === 'groups' && (
           <GroupsPage onSyncHub={(hub) => openExport(hub, 'mikrotik_sync')} />
         )}
-        {activeTab === 'nodes' && <NodesPage onExportNode={(n) => openExport(n)} />}
+        {activeTab === 'nodes' && (
+          <NodesPage onExportNode={(n) => openExport(n)} onOpenMonitoring={openMonitoring} />
+        )}
         {activeTab === 'tunnels' && <TunnelsPage />}
         {activeTab === 'settings' && <SettingsPage />}
       </Layout>

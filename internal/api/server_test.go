@@ -234,6 +234,27 @@ func TestFullSetupAuthVaultRelayLifecycle(t *testing.T) {
 		t.Fatalf("expected 404 for nonexistent relay probe, got %d", rr.Code)
 	}
 
+	// Monitoring health endpoint: unauthenticated -> 401, authenticated -> 200 with sides
+	rr = doReq(srv, http.MethodGet, "/api/monitoring/health?range=24h", remote, nil, nil)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated monitoring health, got %d", rr.Code)
+	}
+	rr = doReq(srv, http.MethodGet, "/api/monitoring/health?range=24h", remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/monitoring/health failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var monResp struct {
+		Range string `json:"range"`
+		Sides []struct {
+			RelayID string `json:"relayId"`
+			Side    string `json:"side"`
+		} `json:"sides"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &monResp)
+	if monResp.Range != "24h" || len(monResp.Sides) != 2 {
+		t.Fatalf("unexpected monitoring response: %+v", monResp)
+	}
+
 	rr = doReq(srv, http.MethodDelete, "/api/relays/"+created.ID, remote, nil, cookies)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/relays failed: %d", rr.Code)

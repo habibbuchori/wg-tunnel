@@ -19,6 +19,9 @@ export interface NodeConnectionSummary {
   state: 'connected' | 'partial' | 'error' | 'offline' | 'unlinked';
   label: string;
   rttMs: number | null;
+  jitterMs: number | null;
+  lossPct: number | null;
+  roamCount: number;
   totalRxBytes: number;
   totalTxBytes: number;
   lastSeen?: string;
@@ -168,6 +171,9 @@ export function evaluateNodeStatus(
       state: 'unlinked',
       label: 'Belum Ada Tunnel',
       rttMs: null,
+      jitterMs: null,
+      lossPct: null,
+      roamCount: 0,
       totalRxBytes: 0,
       totalTxBytes: 0,
       activeTunnels: 0,
@@ -180,6 +186,9 @@ export function evaluateNodeStatus(
   let partialTunnels = 0;
   let errorTunnels = 0;
   let bestRtt: number | null = null;
+  let bestJitter: number | null = null;
+  let worstLoss: number | null = null;
+  let maxRoams = 0;
   let totalRx = 0;
   let totalTx = 0;
   let latestSeenTs = 0;
@@ -201,10 +210,25 @@ export function evaluateNodeStatus(
           latestSeenIso = seenIso;
         }
       }
+      const sideRtt = isA ? stats.sideARttMs : stats.sideBRttMs;
+      const sideJitter = isA ? stats.sideAJitterMs : stats.sideBJitterMs;
+      const sideLoss = isA ? stats.sideALossPct : stats.sideBLossPct;
+      const sideRoams = isA ? (stats.sideARoamCount ?? 0) : (stats.sideBRoamCount ?? 0);
+      if (sideRoams > maxRoams) maxRoams = sideRoams;
+      if (sideRtt !== undefined && sideRtt >= 0 && (bestRtt === null || sideRtt < bestRtt)) {
+        bestRtt = sideRtt;
+      }
+      if (sideJitter !== undefined && sideJitter >= 0 && (bestJitter === null || sideJitter < bestJitter)) {
+        bestJitter = sideJitter;
+      }
+      if (sideLoss !== undefined && sideLoss >= 0 && (worstLoss === null || sideLoss > worstLoss)) {
+        worstLoss = sideLoss;
+      }
+
       if (rel.enabled && tun.enabled) {
         if (stats.diagnosis === 'CONNECTED_E2EE') {
           activeTunnels++;
-          if (stats.handshakeRttMs >= 0 && (bestRtt === null || stats.handshakeRttMs < bestRtt)) {
+          if (bestRtt === null && stats.handshakeRttMs >= 0) {
             bestRtt = stats.handshakeRttMs;
           }
         } else if (stats.diagnosis === 'HANDSHAKE_FAILED_KEY_MISMATCH' || stats.diagnosis === 'SOCKET_NOT_BOUND') {
@@ -228,6 +252,9 @@ export function evaluateNodeStatus(
       state: 'connected',
       label: rttText ? `TERHUBUNG · ${rttText}` : 'TERHUBUNG',
       rttMs: bestRtt,
+      jitterMs: bestJitter,
+      lossPct: worstLoss,
+      roamCount: maxRoams,
       totalRxBytes: totalRx,
       totalTxBytes: totalTx,
       lastSeen: latestSeenIso,
@@ -240,7 +267,10 @@ export function evaluateNodeStatus(
     return {
       state: 'error',
       label: 'HANDSHAKE GAGAL',
-      rttMs: null,
+      rttMs: bestRtt,
+      jitterMs: bestJitter,
+      lossPct: worstLoss,
+      roamCount: maxRoams,
       totalRxBytes: totalRx,
       totalTxBytes: totalTx,
       lastSeen: latestSeenIso,
@@ -253,7 +283,10 @@ export function evaluateNodeStatus(
     return {
       state: 'partial',
       label: '1 SISI AKTIF',
-      rttMs: null,
+      rttMs: bestRtt,
+      jitterMs: bestJitter,
+      lossPct: worstLoss,
+      roamCount: maxRoams,
       totalRxBytes: totalRx,
       totalTxBytes: totalTx,
       lastSeen: latestSeenIso,
@@ -265,7 +298,10 @@ export function evaluateNodeStatus(
   return {
     state: 'offline',
     label: 'OFFLINE / IDLE',
-    rttMs: null,
+    rttMs: bestRtt,
+    jitterMs: bestJitter,
+    lossPct: worstLoss,
+    roamCount: maxRoams,
     totalRxBytes: totalRx,
     totalTxBytes: totalTx,
     lastSeen: latestSeenIso,

@@ -16,6 +16,11 @@ const (
 	endpointConnectedWindow = 180 * time.Second
 	pendingRoamTTL          = 10 * time.Second
 	initMatchWindow         = 15 * time.Second
+	firstDataMatchWindow    = 5 * time.Second
+	seqMissingExpireAfter   = 3 * time.Second
+	seqRekeyGraceWindow     = 5 * time.Second
+	seqMaxPendingMissing    = 64
+	seqMaxGapBeforeResync   = 2000
 	udpSocketBufferSize     = 4 * 1024 * 1024 // 4 MiB
 	maxUDPPacketSize        = 65535
 )
@@ -50,25 +55,75 @@ type RelayStats struct {
 	HandshakeCount    uint64  `json:"handshakeCount"`
 	Diagnosis         string  `json:"diagnosis"`
 
-	SideAConnected      bool   `json:"sideAConnected"`
-	SideALastSeen       string `json:"sideALastSeen,omitempty"`
-	SideARxBytes        uint64 `json:"sideARxBytes"`
-	SideATxBytes        uint64 `json:"sideATxBytes"`
-	SideAPackets        uint64 `json:"sideAPackets"`
-	SideAInitPackets    uint64 `json:"sideAInitPackets"`
-	SideARespPackets    uint64 `json:"sideARespPackets"`
-	SideADataPackets    uint64 `json:"sideADataPackets"`
-	SideADroppedPackets uint64 `json:"sideADroppedPackets"`
+	SideAConnected        bool    `json:"sideAConnected"`
+	SideALastSeen         string  `json:"sideALastSeen,omitempty"`
+	SideARxBytes          uint64  `json:"sideARxBytes"`
+	SideATxBytes          uint64  `json:"sideATxBytes"`
+	SideAPackets          uint64  `json:"sideAPackets"`
+	SideAInitPackets      uint64  `json:"sideAInitPackets"`
+	SideARespPackets      uint64  `json:"sideARespPackets"`
+	SideADataPackets      uint64  `json:"sideADataPackets"`
+	SideADroppedPackets   uint64  `json:"sideADroppedPackets"`
+	SideARttMs            float64 `json:"sideARttMs"`
+	SideAJitterMs         float64 `json:"sideAJitterMs"`
+	SideALossPct          float64 `json:"sideALossPct"`
+	SideALostPackets      uint64  `json:"sideALostPackets"`
+	SideAReorderedPackets uint64  `json:"sideAReorderedPackets"`
+	SideARoamCount        uint64  `json:"sideARoamCount"`
 
-	SideBConnected      bool   `json:"sideBConnected"`
-	SideBLastSeen       string `json:"sideBLastSeen,omitempty"`
-	SideBRxBytes        uint64 `json:"sideBRxBytes"`
-	SideBTxBytes        uint64 `json:"sideBTxBytes"`
-	SideBPackets        uint64 `json:"sideBPackets"`
-	SideBInitPackets    uint64 `json:"sideBInitPackets"`
-	SideBRespPackets    uint64 `json:"sideBRespPackets"`
-	SideBDataPackets    uint64 `json:"sideBDataPackets"`
-	SideBDroppedPackets uint64 `json:"sideBDroppedPackets"`
+	SideBConnected        bool    `json:"sideBConnected"`
+	SideBLastSeen         string  `json:"sideBLastSeen,omitempty"`
+	SideBRxBytes          uint64  `json:"sideBRxBytes"`
+	SideBTxBytes          uint64  `json:"sideBTxBytes"`
+	SideBPackets          uint64  `json:"sideBPackets"`
+	SideBInitPackets      uint64  `json:"sideBInitPackets"`
+	SideBRespPackets      uint64  `json:"sideBRespPackets"`
+	SideBDataPackets      uint64  `json:"sideBDataPackets"`
+	SideBDroppedPackets   uint64  `json:"sideBDroppedPackets"`
+	SideBRttMs            float64 `json:"sideBRttMs"`
+	SideBJitterMs         float64 `json:"sideBJitterMs"`
+	SideBLossPct          float64 `json:"sideBLossPct"`
+	SideBLostPackets      uint64  `json:"sideBLostPackets"`
+	SideBReorderedPackets uint64  `json:"sideBReorderedPackets"`
+	SideBRoamCount        uint64  `json:"sideBRoamCount"`
+}
+
+// EmptyRelayStats returns a zero-initialized RelayStats with sentinel -1 values
+// for unmeasured latency, jitter, and packet loss fields.
+func EmptyRelayStats(diagnosis string) RelayStats {
+	return RelayStats{
+		Listening:      false,
+		HandshakeRttMs: -1,
+		Diagnosis:      diagnosis,
+		SideARttMs:     -1,
+		SideAJitterMs:  -1,
+		SideALossPct:   -1,
+		SideBRttMs:     -1,
+		SideBJitterMs:  -1,
+		SideBLossPct:   -1,
+	}
+}
+
+// SideSample carries per-side live state and drained per-tick deltas for HealthMonitor.
+type SideSample struct {
+	RelayID         string
+	Side            string // "A" or "B"
+	LastSeen        time.Time
+	CurrentRttMs    float64
+	CurrentJitterMs float64
+
+	DeltaRttSum      float64
+	DeltaRttCount    int
+	DeltaRttMin      float64
+	DeltaRttMax      float64
+	DeltaJitterSum   float64
+	DeltaJitterCount int
+
+	DeltaRxDataPkts uint64
+	DeltaLostPkts   uint64
+	DeltaRoams      uint64
+	DeltaRxBytes    uint64
+	DeltaTxBytes    uint64
 }
 
 // ProbeResult is returned by Engine.ProbeTunnel after observing live packet activity.
@@ -117,8 +172,41 @@ type sideState struct {
 	pendingSenderIdx uint32
 	pendingExpiry    time.Time
 
-	lastInitIdx uint32
-	lastInitAt  time.Time
+	lastInitIdx   uint32
+	lastInitAt    time.Time
+	expectDataIdx uint32
+	expectDataAt  time.Time
+	hasExpectData bool
+
+	// Per-side VPS <-> Node latency & jitter (protected by mu)
+	lastRttMs     float64
+	ewmaRttMs     float64
+	jitterMs      float64
+	recentLossPct float64
+
+	// Pending per-tick deltas drained by HealthMonitor (protected by mu)
+	deltaRttSum        float64
+	deltaRttCount      int
+	deltaRttMin        float64
+	deltaRttMax        float64
+	deltaJitterSum     float64
+	deltaJitterCount   int
+	lastSampleDataPkts uint64
+	lastSampleLostPkts uint64
+	lastSampleRoams    uint64
+	lastSampleRxBytes  uint64
+	lastSampleTxBytes  uint64
+
+	// Uplink WireGuard Type 4 counter tracker (protected by mu)
+	seqInit      bool
+	seqIdx       uint32
+	seqHighest   uint64
+	prevSeqIdx   uint32
+	prevSeqUntil time.Time
+	seqMissing   map[uint64]time.Time
+	seqReceived  uint64
+	seqLost      uint64
+	seqReordered uint64
 
 	rxBytes        atomic.Uint64
 	txBytes        atomic.Uint64
@@ -127,6 +215,34 @@ type sideState struct {
 	respPackets    atomic.Uint64
 	dataPackets    atomic.Uint64
 	droppedPackets atomic.Uint64
+	roamCount      atomic.Uint64
+}
+
+func newSideState() sideState {
+	return sideState{
+		lastRttMs:     -1,
+		ewmaRttMs:     -1,
+		jitterMs:      -1,
+		recentLossPct: -1,
+		deltaRttMin:   -1,
+		deltaRttMax:   -1,
+	}
+}
+
+func roundRttMs(d time.Duration) float64 {
+	rttMs := math.Round(float64(d.Microseconds())/100.0) / 10.0
+	if rttMs < 0.1 {
+		rttMs = 0.1
+	}
+	return rttMs
+}
+
+func roundOneDecimal(v float64) float64 {
+	return math.Round(v*10.0) / 10.0
+}
+
+func roundTwoDecimals(v float64) float64 {
+	return math.Round(v*100.0) / 100.0
 }
 
 func (s *sideState) recordInit(senderIdx uint32, now time.Time) {
@@ -145,6 +261,255 @@ func (s *sideState) matchInitTime(receiverIdx uint32, now time.Time) (time.Time,
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+func (s *sideState) expectFirstData(responderSenderIdx uint32, now time.Time) {
+	s.mu.Lock()
+	s.expectDataIdx = responderSenderIdx
+	s.expectDataAt = now
+	s.hasExpectData = true
+	s.mu.Unlock()
+}
+
+func (s *sideState) matchFirstData(receiverIdx uint32, now time.Time) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasExpectData && s.expectDataIdx == receiverIdx && now.Sub(s.expectDataAt) <= firstDataMatchWindow {
+		t := s.expectDataAt
+		s.hasExpectData = false
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func (s *sideState) recordRTT(rttMs float64, _ time.Time) {
+	if rttMs < 0.1 {
+		rttMs = 0.1
+	}
+	rttMs = roundOneDecimal(rttMs)
+
+	s.mu.Lock()
+	if s.ewmaRttMs < 0 {
+		s.ewmaRttMs = rttMs
+	} else {
+		s.ewmaRttMs = roundOneDecimal(0.7*s.ewmaRttMs + 0.3*rttMs)
+	}
+	if s.lastRttMs >= 0 {
+		diff := math.Abs(rttMs - s.lastRttMs)
+		if s.jitterMs < 0 {
+			s.jitterMs = roundOneDecimal(diff)
+		} else {
+			s.jitterMs = roundOneDecimal(s.jitterMs + (diff-s.jitterMs)/4.0)
+		}
+		s.deltaJitterSum += s.jitterMs
+		s.deltaJitterCount++
+	}
+	s.lastRttMs = rttMs
+
+	s.deltaRttSum += rttMs
+	s.deltaRttCount++
+	if s.deltaRttMin < 0 || rttMs < s.deltaRttMin {
+		s.deltaRttMin = rttMs
+	}
+	if s.deltaRttMax < 0 || rttMs > s.deltaRttMax {
+		s.deltaRttMax = rttMs
+	}
+	s.mu.Unlock()
+}
+
+func (s *sideState) trackSequence(idx uint32, counter uint64, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !s.seqInit {
+		s.seqInit = true
+		s.seqIdx = idx
+		s.seqHighest = counter
+		s.seqReceived++
+		if counter > 0 && counter <= 16 {
+			if s.seqMissing == nil {
+				s.seqMissing = make(map[uint64]time.Time)
+			}
+			for c := uint64(0); c < counter; c++ {
+				s.seqMissing[c] = now
+			}
+		}
+		return
+	}
+
+	if idx != s.seqIdx {
+		// Trailing packet from previous session during WireGuard rekey
+		if idx == s.prevSeqIdx && now.Before(s.prevSeqUntil) {
+			s.seqReceived++
+			return
+		}
+		// Flush missing packets from previous session older than 1s into seqLost
+		for c, ts := range s.seqMissing {
+			if now.Sub(ts) >= time.Second {
+				s.seqLost++
+			}
+			delete(s.seqMissing, c)
+		}
+		s.prevSeqIdx = s.seqIdx
+		s.prevSeqUntil = now.Add(seqRekeyGraceWindow)
+		s.seqIdx = idx
+		s.seqHighest = counter
+		s.seqReceived++
+		if counter > 0 && counter <= 16 {
+			if s.seqMissing == nil {
+				s.seqMissing = make(map[uint64]time.Time)
+			}
+			for c := uint64(0); c < counter; c++ {
+				s.seqMissing[c] = now
+			}
+		}
+		return
+	}
+
+	if counter == s.seqHighest+1 {
+		// Clean in-order hot path (zero allocations)
+		s.seqHighest = counter
+		s.seqReceived++
+		return
+	}
+
+	if counter > s.seqHighest+1 {
+		gap := counter - s.seqHighest - 1
+		if gap > seqMaxGapBeforeResync {
+			// Huge jump -> resync without polluting loss stats
+			s.seqHighest = counter
+			for c := range s.seqMissing {
+				delete(s.seqMissing, c)
+			}
+			s.seqReceived++
+			return
+		}
+		if s.seqMissing == nil {
+			s.seqMissing = make(map[uint64]time.Time)
+		}
+		start := s.seqHighest + 1
+		if gap > seqMaxPendingMissing {
+			s.seqLost += gap - seqMaxPendingMissing
+			start = counter - seqMaxPendingMissing
+		}
+		for c := start; c < counter; c++ {
+			s.seqMissing[c] = now
+		}
+		s.seqHighest = counter
+		s.seqReceived++
+		if len(s.seqMissing) > seqMaxPendingMissing {
+			s.sweepMissingLocked(now)
+			// Enforce hard cap by expiring oldest counters
+			for len(s.seqMissing) > seqMaxPendingMissing {
+				var oldestC uint64
+				first := true
+				for c := range s.seqMissing {
+					if first || c < oldestC {
+						oldestC = c
+						first = false
+					}
+				}
+				delete(s.seqMissing, oldestC)
+				s.seqLost++
+			}
+		}
+		return
+	}
+
+	if counter < s.seqHighest {
+		if _, ok := s.seqMissing[counter]; ok {
+			delete(s.seqMissing, counter)
+			s.seqReordered++
+			s.seqReceived++
+		}
+		return
+	}
+	// counter == s.seqHighest -> duplicate packet, ignore
+}
+
+func (s *sideState) sweepMissingLocked(now time.Time) {
+	for c, ts := range s.seqMissing {
+		if now.Sub(ts) >= seqMissingExpireAfter {
+			delete(s.seqMissing, c)
+			s.seqLost++
+		}
+	}
+}
+
+func (s *sideState) sweepMissing(now time.Time) {
+	s.mu.Lock()
+	s.sweepMissingLocked(now)
+	s.mu.Unlock()
+}
+
+func (s *sideState) setRecentLossPct(pct float64) {
+	s.mu.Lock()
+	s.recentLossPct = pct
+	s.mu.Unlock()
+}
+
+func (s *sideState) drainSample(relayID, side string, now time.Time) SideSample {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.sweepMissingLocked(now)
+
+	curData := s.seqReceived
+	curLost := s.seqLost
+	curRoams := s.roamCount.Load()
+	curRx := s.rxBytes.Load()
+	curTx := s.txBytes.Load()
+
+	var dData, dLost, dRoams, dRx, dTx uint64
+	if curData >= s.lastSampleDataPkts {
+		dData = curData - s.lastSampleDataPkts
+	}
+	if curLost >= s.lastSampleLostPkts {
+		dLost = curLost - s.lastSampleLostPkts
+	}
+	if curRoams >= s.lastSampleRoams {
+		dRoams = curRoams - s.lastSampleRoams
+	}
+	if curRx >= s.lastSampleRxBytes {
+		dRx = curRx - s.lastSampleRxBytes
+	}
+	if curTx >= s.lastSampleTxBytes {
+		dTx = curTx - s.lastSampleTxBytes
+	}
+
+	s.lastSampleDataPkts = curData
+	s.lastSampleLostPkts = curLost
+	s.lastSampleRoams = curRoams
+	s.lastSampleRxBytes = curRx
+	s.lastSampleTxBytes = curTx
+
+	sample := SideSample{
+		RelayID:          relayID,
+		Side:             side,
+		LastSeen:         s.lastSeen,
+		CurrentRttMs:     s.ewmaRttMs,
+		CurrentJitterMs:  s.jitterMs,
+		DeltaRttSum:      s.deltaRttSum,
+		DeltaRttCount:    s.deltaRttCount,
+		DeltaRttMin:      s.deltaRttMin,
+		DeltaRttMax:      s.deltaRttMax,
+		DeltaJitterSum:   s.deltaJitterSum,
+		DeltaJitterCount: s.deltaJitterCount,
+		DeltaRxDataPkts:  dData,
+		DeltaLostPkts:    dLost,
+		DeltaRoams:       dRoams,
+		DeltaRxBytes:     dRx,
+		DeltaTxBytes:     dTx,
+	}
+
+	s.deltaRttSum = 0
+	s.deltaRttCount = 0
+	s.deltaRttMin = -1
+	s.deltaRttMax = -1
+	s.deltaJitterSum = 0
+	s.deltaJitterCount = 0
+
+	return sample
 }
 
 type tokenBucket struct {
@@ -257,6 +622,8 @@ func (e *Engine) StartTunnel(cfg TunnelConfig) error {
 		cfg:            cfg,
 		connA:          connA,
 		connB:          connB,
+		sideA:          newSideState(),
+		sideB:          newSideState(),
 		limiter:        newTokenBucket(cfg.MaxBps),
 		handshakeRttMs: -1,
 	}
@@ -308,11 +675,7 @@ func (e *Engine) GetStats(id string) RelayStats {
 	w, ok := e.workers[id]
 	e.mu.RUnlock()
 	if !ok {
-		return RelayStats{
-			Listening:      false,
-			HandshakeRttMs: -1,
-			Diagnosis:      DiagRelayDisabled,
-		}
+		return EmptyRelayStats(DiagRelayDisabled)
 	}
 	return w.stats()
 }
@@ -326,6 +689,53 @@ func (e *Engine) AllStats() map[string]RelayStats {
 		out[id] = w.stats()
 	}
 	return out
+}
+
+// SnapshotSides sweeps expired missing sequence entries and drains per-tick quality
+// deltas for both sides of every currently running relay worker.
+func (e *Engine) SnapshotSides(now time.Time) []SideSample {
+	e.mu.RLock()
+	workers := make([]*tunnelWorker, 0, len(e.workers))
+	for _, w := range e.workers {
+		workers = append(workers, w)
+	}
+	e.mu.RUnlock()
+
+	out := make([]SideSample, 0, len(workers)*2)
+	for _, w := range workers {
+		out = append(out, w.sideA.drainSample(w.cfg.ID, "A", now))
+		out = append(out, w.sideB.drainSample(w.cfg.ID, "B", now))
+	}
+	return out
+}
+
+// SweepAll sweeps expired missing sequence entries across all running workers.
+func (e *Engine) SweepAll(now time.Time) {
+	e.mu.RLock()
+	workers := make([]*tunnelWorker, 0, len(e.workers))
+	for _, w := range e.workers {
+		workers = append(workers, w)
+	}
+	e.mu.RUnlock()
+	for _, w := range workers {
+		w.sideA.sweepMissing(now)
+		w.sideB.sweepMissing(now)
+	}
+}
+
+// SetSideRecentLossPct updates the rolling recent loss percentage displayed in RelayStats.
+func (e *Engine) SetSideRecentLossPct(relayID, side string, lossPct float64) {
+	e.mu.RLock()
+	w, ok := e.workers[relayID]
+	e.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if side == "A" {
+		w.sideA.setRecentLossPct(lossPct)
+	} else if side == "B" {
+		w.sideB.setRecentLossPct(lossPct)
+	}
 }
 
 // ProbeTunnel observes live WireGuard packet & handshake activity on relay id for up to window,
@@ -415,13 +825,20 @@ func (w *tunnelWorker) recordHandshake(now time.Time, rttMs float64, hasRtt bool
 
 func (w *tunnelWorker) stats() RelayStats {
 	now := time.Now()
-	s := RelayStats{
-		Listening:      !w.closed.Load(),
-		HandshakeRttMs: -1,
-	}
+	s := EmptyRelayStats("")
+	s.Listening = !w.closed.Load()
 
 	w.sideA.mu.RLock()
 	lastA := w.sideA.lastSeen
+	s.SideARttMs = w.sideA.ewmaRttMs
+	s.SideAJitterMs = w.sideA.jitterMs
+	s.SideALostPackets = w.sideA.seqLost
+	s.SideAReorderedPackets = w.sideA.seqReordered
+	if w.sideA.recentLossPct >= 0 {
+		s.SideALossPct = w.sideA.recentLossPct
+	} else if total := w.sideA.seqReceived + w.sideA.seqLost; total > 0 {
+		s.SideALossPct = roundTwoDecimals(float64(w.sideA.seqLost) * 100.0 / float64(total))
+	}
 	w.sideA.mu.RUnlock()
 	if !lastA.IsZero() {
 		s.SideALastSeen = lastA.UTC().Format(time.RFC3339)
@@ -434,9 +851,19 @@ func (w *tunnelWorker) stats() RelayStats {
 	s.SideARespPackets = w.sideA.respPackets.Load()
 	s.SideADataPackets = w.sideA.dataPackets.Load()
 	s.SideADroppedPackets = w.sideA.droppedPackets.Load()
+	s.SideARoamCount = w.sideA.roamCount.Load()
 
 	w.sideB.mu.RLock()
 	lastB := w.sideB.lastSeen
+	s.SideBRttMs = w.sideB.ewmaRttMs
+	s.SideBJitterMs = w.sideB.jitterMs
+	s.SideBLostPackets = w.sideB.seqLost
+	s.SideBReorderedPackets = w.sideB.seqReordered
+	if w.sideB.recentLossPct >= 0 {
+		s.SideBLossPct = w.sideB.recentLossPct
+	} else if total := w.sideB.seqReceived + w.sideB.seqLost; total > 0 {
+		s.SideBLossPct = roundTwoDecimals(float64(w.sideB.seqLost) * 100.0 / float64(total))
+	}
 	w.sideB.mu.RUnlock()
 	if !lastB.IsZero() {
 		s.SideBLastSeen = lastB.UTC().Format(time.RFC3339)
@@ -449,6 +876,7 @@ func (w *tunnelWorker) stats() RelayStats {
 	s.SideBRespPackets = w.sideB.respPackets.Load()
 	s.SideBDataPackets = w.sideB.dataPackets.Load()
 	s.SideBDroppedPackets = w.sideB.droppedPackets.Load()
+	s.SideBRoamCount = w.sideB.roamCount.Load()
 
 	w.hsMu.RLock()
 	lastHS := w.lastHandshakeAt
@@ -480,7 +908,7 @@ func (w *tunnelWorker) pump(inConn, outConn *net.UDPConn, srcSide, dstSide *side
 		}
 
 		payload := buf[:n]
-		pktType, idx, ok := InspectWireGuardPacket(payload)
+		hdr, ok := ParseWireGuardHeader(payload)
 		if !ok {
 			// Silently drop non-WireGuard scanner/junk packets.
 			srcSide.droppedPackets.Add(1)
@@ -492,8 +920,13 @@ func (w *tunnelWorker) pump(inConn, outConn *net.UDPConn, srcSide, dstSide *side
 			continue
 		}
 
+		idx := hdr.ReceiverIndex
+		if hdr.Type == WGHandshakeInit {
+			idx = hdr.SenderIndex
+		}
+
 		now := time.Now()
-		accepted := srcSide.acceptSource(srcAddr, pktType, idx, now)
+		accepted := srcSide.acceptSource(srcAddr, hdr.Type, idx, now)
 		if !accepted {
 			srcSide.droppedPackets.Add(1)
 			continue
@@ -501,32 +934,42 @@ func (w *tunnelWorker) pump(inConn, outConn *net.UDPConn, srcSide, dstSide *side
 
 		srcSide.rxBytes.Add(uint64(n))
 		srcSide.packets.Add(1)
-		switch pktType {
+		switch hdr.Type {
 		case WGHandshakeInit:
 			srcSide.initPackets.Add(1)
-			srcSide.recordInit(idx, now)
+			srcSide.recordInit(hdr.SenderIndex, now)
 		case WGHandshakeResp:
 			srcSide.respPackets.Add(1)
-			if tInit, matched := dstSide.matchInitTime(idx, now); matched {
-				rttMs := math.Round(float64(now.Sub(tInit).Microseconds())/100.0) / 10.0
-				if rttMs < 0.1 {
-					rttMs = 0.1
-				}
+			if tInit, matched := dstSide.matchInitTime(hdr.ReceiverIndex, now); matched {
+				rttMs := roundRttMs(now.Sub(tInit))
+				// Exact VPS <-> Responder (srcSide) RTT!
+				srcSide.recordRTT(rttMs, now)
 				w.recordHandshake(now, rttMs, true)
 			} else {
 				w.recordHandshake(now, -1, false)
 			}
 		case WGTransportData:
 			srcSide.dataPackets.Add(1)
+			srcSide.trackSequence(hdr.ReceiverIndex, hdr.Counter, now)
+			if hdr.Counter == 0 {
+				if tResp, matched := srcSide.matchFirstData(hdr.ReceiverIndex, now); matched {
+					rttMs := roundRttMs(now.Sub(tResp))
+					// Exact VPS <-> Initiator (srcSide) RTT via Type 2 -> Type 4 (counter=0)!
+					srcSide.recordRTT(rttMs, now)
+				}
+			}
 		}
 
-		dstAddr := dstSide.resolveDestination(pktType, idx, now)
+		dstAddr := dstSide.resolveDestination(hdr.Type, idx, now)
 		if dstAddr == nil {
 			continue
 		}
 
 		if written, wErr := outConn.WriteToUDP(payload, dstAddr); wErr == nil {
 			dstSide.txBytes.Add(uint64(written))
+			if hdr.Type == WGHandshakeResp {
+				dstSide.expectFirstData(hdr.SenderIndex, time.Now())
+			}
 		}
 	}
 }
@@ -542,6 +985,9 @@ func (s *sideState) acceptSource(src *net.UDPAddr, pktType WGPacketType, idx uin
 	defer s.mu.Unlock()
 
 	if s.activeAddr == nil || now.Sub(s.lastSeen) > endpointIdleStaleAfter || udpAddrEqual(s.activeAddr, src) {
+		if s.activeAddr != nil && !udpAddrEqual(s.activeAddr, src) {
+			s.roamCount.Add(1)
+		}
 		s.activeAddr = cloneUDPAddr(src)
 		s.lastSeen = now
 		if pktType == WGTransportData {
@@ -555,6 +1001,9 @@ func (s *sideState) acceptSource(src *net.UDPAddr, pktType WGPacketType, idx uin
 	switch pktType {
 	case WGTransportData:
 		if s.hasRxIndex && idx == s.lastRxIndex {
+			if s.activeAddr != nil && !udpAddrEqual(s.activeAddr, src) {
+				s.roamCount.Add(1)
+			}
 			s.activeAddr = cloneUDPAddr(src)
 			s.lastSeen = now
 			return true
@@ -581,6 +1030,9 @@ func (s *sideState) resolveDestination(pktType WGPacketType, idx uint32, now tim
 	if pktType == WGHandshakeResp {
 		s.mu.Lock()
 		if s.pendingAddr != nil && now.Before(s.pendingExpiry) && idx == s.pendingSenderIdx {
+			if s.activeAddr != nil && !udpAddrEqual(s.activeAddr, s.pendingAddr) {
+				s.roamCount.Add(1)
+			}
 			s.activeAddr = s.pendingAddr
 			s.lastSeen = now
 			s.hasRxIndex = false

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { RelayInfo, RelayStats, VaultData } from '../types/vault';
+import type { MonitoringHealthResponse, RelayInfo, RelayStats, VaultData } from '../types/vault';
 import {
   generateMikroTikFullScript,
   generateMikroTikIncrementalPeerScript,
@@ -15,6 +15,11 @@ import {
   normalizeTargetCidr,
 } from './networkUtils';
 import { evaluateNodeStatus, evaluateTunnelDiagnosis } from './connectionStatus';
+import {
+  aggregateMonitoringReport,
+  computeNodeQualityScore,
+  intersectOutageIntervals,
+} from './nodeMonitoring';
 
 const sampleVault: VaultData = {
   schemaVersion: 1,
@@ -557,5 +562,185 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     expect(conflicts).toEqual([
       { cidr: '192.168.1.0/24', peerNames: ['mikrotik-pusat', 'mikrotik-rumah'] },
     ]);
+  });
+
+  it('aggregates per-node monitoring quality scores, intersects multi-tunnel Hub outages, and ranks unstable nodes', () => {
+    // 1. Outage interval intersection for a multi-tunnel Hub
+    const nowTs = 1_766_400_000;
+    const intersected = intersectOutageIntervals(
+      [
+        [{ id: 1, relayId: 'r1', side: 'A', startedAt: nowTs - 1000, endedAt: nowTs - 700, durationSec: 300 }],
+        [{ id: 2, relayId: 'r2', side: 'A', startedAt: nowTs - 990, endedAt: nowTs - 710, durationSec: 280 }],
+      ],
+      nowTs,
+    );
+    expect(intersected).toHaveLength(1);
+    expect(intersected[0].startedAt).toBe(nowTs - 990);
+    expect(intersected[0].endedAt).toBe(nowTs - 710);
+    expect(intersected[0].durationSec).toBe(280);
+
+    // If one Hub side is healthy (0 outages), Hub itself has 0 outages
+    const hubStillUp = intersectOutageIntervals(
+      [
+        [{ id: 1, relayId: 'r1', side: 'A', startedAt: nowTs - 500, endedAt: 0, durationSec: 500 }],
+        [],
+      ],
+      nowTs,
+    );
+    expect(hubStillUp).toHaveLength(0);
+
+    // 2. Quality score tiers
+    const excellent = computeNodeQualityScore({
+      uptimePct: 100,
+      outageCount: 0,
+      lossPct: 0,
+      avgRttMs: 12,
+      avgJitterMs: 1.5,
+    });
+    expect(excellent.grade).toBe('excellent');
+    expect(excellent.score).toBe(100);
+
+    const poor = computeNodeQualityScore({
+      uptimePct: 72,
+      outageCount: 5,
+      lossPct: 4.5,
+      avgRttMs: 160,
+      avgJitterMs: 25,
+    });
+    expect(poor.grade).toBe('poor');
+    expect(poor.score).not.toBeNull();
+    expect(poor.score!).toBeLessThan(50);
+
+    const unknown = computeNodeQualityScore({
+      uptimePct: null,
+      outageCount: 0,
+      lossPct: null,
+      avgRttMs: null,
+      avgJitterMs: null,
+    });
+    expect(unknown.grade).toBe('unknown');
+    expect(unknown.score).toBeNull();
+
+    // 3. Full Zero-Knowledge report aggregation onto sampleVault
+    const sinceTs = nowTs - 3600;
+    const mockReport: MonitoringHealthResponse = {
+      range: '1h',
+      sinceTs,
+      nowTs,
+      bucketSec: 300,
+      onlineThresholdSec: 90,
+      sides: [
+        {
+          relayId: 'rel-1',
+          side: 'A',
+          enabled: true,
+          online: true,
+          everSeen: true,
+          lastSeen: new Date(nowTs * 1000).toISOString(),
+          currentRttMs: 8.5,
+          currentJitterMs: 0.8,
+          currentLossPct: 0,
+          uptimePct: 100,
+          samplesTotal: 40,
+          samplesOnline: 40,
+          avgRttMs: 8.5,
+          minRttMs: 7.2,
+          maxRttMs: 10.1,
+          avgJitterMs: 0.8,
+          lossPct: 0,
+          rxDataPkts: 500,
+          lostPkts: 0,
+          roamCount: 0,
+          rxBytes: 100000,
+          txBytes: 100000,
+          outageCount: 0,
+          totalDowntimeSec: 0,
+          longestOutageSec: 0,
+          lastDownAt: 0,
+          ongoingOutageSec: 0,
+          buckets: [
+            {
+              bucketTs: sinceTs,
+              samplesTotal: 20,
+              samplesOnline: 20,
+              avgRttMs: 8.5,
+              minRttMs: 7.2,
+              maxRttMs: 10.1,
+              avgJitterMs: 0.8,
+              lossPct: 0,
+              rxDataPkts: 500,
+              lostPkts: 0,
+              roamCount: 0,
+              rxBytes: 100000,
+              txBytes: 100000,
+            },
+          ],
+        },
+        {
+          relayId: 'rel-1',
+          side: 'B',
+          enabled: true,
+          online: false,
+          everSeen: true,
+          lastSeen: new Date((nowTs - 300) * 1000).toISOString(),
+          currentRttMs: 65,
+          currentJitterMs: 14,
+          currentLossPct: 3.5,
+          uptimePct: 75,
+          samplesTotal: 40,
+          samplesOnline: 30,
+          avgRttMs: 65,
+          minRttMs: 40,
+          maxRttMs: 120,
+          avgJitterMs: 14,
+          lossPct: 3.5,
+          rxDataPkts: 270,
+          lostPkts: 10,
+          roamCount: 4,
+          rxBytes: 40000,
+          txBytes: 40000,
+          outageCount: 3,
+          totalDowntimeSec: 900,
+          longestOutageSec: 400,
+          lastDownAt: nowTs - 210,
+          ongoingOutageSec: 210,
+          buckets: [
+            {
+              bucketTs: sinceTs,
+              samplesTotal: 20,
+              samplesOnline: 10,
+              avgRttMs: 65,
+              minRttMs: 40,
+              maxRttMs: 120,
+              avgJitterMs: 14,
+              lossPct: 3.5,
+              rxDataPkts: 270,
+              lostPkts: 10,
+              roamCount: 4,
+              rxBytes: 40000,
+              txBytes: 40000,
+            },
+          ],
+        },
+      ],
+      outages: [
+        { id: 10, relayId: 'rel-1', side: 'B', startedAt: nowTs - 210, endedAt: 0, durationSec: 210 },
+        { id: 9, relayId: 'rel-1', side: 'B', startedAt: nowTs - 1200, endedAt: nowTs - 800, durationSec: 400 },
+        { id: 8, relayId: 'rel-1', side: 'B', startedAt: nowTs - 2400, endedAt: nowTs - 2110, durationSec: 290 },
+      ],
+    };
+
+    const agg = aggregateMonitoringReport(sampleVault, mockReport);
+    expect(agg.summary.onlineCount).toBe(1); // MikroTik-Pusat online
+    expect(agg.summary.offlineCount).toBe(1); // Cabang-SBY offline
+    expect(agg.summary.totalOutages).toBe(3);
+    expect(agg.summary.worstNode?.node.id).toBe('branch-1');
+
+    const sby = agg.nodes.find((n) => n.node.id === 'branch-1')!;
+    expect(sby.state).toBe('offline');
+    expect(sby.outageCount).toBe(3);
+    expect(sby.ongoingOutageSec).toBe(210);
+    expect(sby.roamCount).toBe(4);
+    expect(sby.quality.grade).toBe('poor');
   });
 });

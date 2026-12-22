@@ -7,6 +7,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"wg-panel/internal/store"
 )
 
 func makeWGInit(senderIdx uint32) []byte {
@@ -25,9 +27,14 @@ func makeWGResp(senderIdx, receiverIdx uint32) []byte {
 }
 
 func makeWGData(receiverIdx uint32, body []byte) []byte {
+	return makeWGDataWithCounter(receiverIdx, 0, body)
+}
+
+func makeWGDataWithCounter(receiverIdx uint32, counter uint64, body []byte) []byte {
 	b := make([]byte, 32+len(body))
 	b[0] = byte(WGTransportData)
 	binary.LittleEndian.PutUint32(b[4:8], receiverIdx)
+	binary.LittleEndian.PutUint64(b[8:16], counter)
 	copy(b[16:], body)
 	return b
 }
@@ -289,4 +296,187 @@ func TestBlindUDPRelayForwardingSpoofResistanceAndRoaming(t *testing.T) {
 		t.Fatalf("expected portA %d to be released after StopTunnel, got err=%v", portA, err)
 	}
 	_ = rebind.Close()
+}
+
+func TestPerSideRTTJitterPacketLossAndRoamTracking(t *testing.T) {
+	// 1. ParseWireGuardHeader extracts Counter and both Sender/Receiver indices
+	hdr, ok := ParseWireGuardHeader(makeWGResp(0xAAAA1111, 0xBBBB2222))
+	if !ok || hdr.Type != WGHandshakeResp || hdr.SenderIndex != 0xAAAA1111 || hdr.ReceiverIndex != 0xBBBB2222 {
+		t.Fatalf("unexpected resp header: %+v ok=%v", hdr, ok)
+	}
+	hdrData, ok := ParseWireGuardHeader(makeWGDataWithCounter(0xCCCC3333, 42, []byte("abc")))
+	if !ok || hdrData.Type != WGTransportData || hdrData.ReceiverIndex != 0xCCCC3333 || hdrData.Counter != 42 {
+		t.Fatalf("unexpected data header: %+v ok=%v", hdrData, ok)
+	}
+
+	portA := reserveFreeUDPPort(t)
+	portB := reserveFreeUDPPort(t)
+	if portA == portB {
+		portB = reserveFreeUDPPort(t)
+	}
+
+	eng := NewEngine("127.0.0.1")
+	defer eng.Shutdown()
+
+	if err := eng.StartTunnel(TunnelConfig{ID: "q-1", PortA: portA, PortB: portB, Enabled: true}); err != nil {
+		t.Fatalf("StartTunnel: %v", err)
+	}
+
+	relayA := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: portA}
+	relayB := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: portB}
+
+	peerA, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	defer peerA.Close()
+	peerB, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	defer peerB.Close()
+
+	// Register Peer B first
+	_, _ = peerB.WriteToUDP(makeWGInit(0x01), relayB)
+	time.Sleep(20 * time.Millisecond)
+
+	// Handshake #1: A initiates -> B responds after 10ms -> A sends counter=0 after 8ms
+	_, _ = peerA.WriteToUDP(makeWGInit(0x1001), relayA)
+	if _, err := readUDPWithTimeout(t, peerB, time.Second); err != nil {
+		t.Fatalf("peerB read init: %v", err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	_, _ = peerB.WriteToUDP(makeWGResp(0x2001, 0x1001), relayB)
+	if _, err := readUDPWithTimeout(t, peerA, time.Second); err != nil {
+		t.Fatalf("peerA read resp: %v", err)
+	}
+	time.Sleep(8 * time.Millisecond)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2001, 0, []byte("confirm")), relayA)
+	if _, err := readUDPWithTimeout(t, peerB, time.Second); err != nil {
+		t.Fatalf("peerB read confirm: %v", err)
+	}
+
+	// Send counters 1, 3, 2 (out-of-order: 2 arrives after 3 -> 0 lost, 1 reordered), then 6 (4 & 5 truly lost)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2001, 1, []byte("p1")), relayA)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2001, 3, []byte("p3")), relayA)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2001, 2, []byte("p2")), relayA)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2001, 6, []byte("p6")), relayA)
+	for i := 0; i < 4; i++ {
+		_, _ = readUDPWithTimeout(t, peerB, time.Second)
+	}
+
+	// Sweep 5s in the future before rekey so missing counters (4 & 5) expire as confirmed lost
+	eng.SweepAll(time.Now().Add(5 * time.Second))
+
+	// Second handshake (rekey) to populate Jitter on both sides without introducing false loss
+	_, _ = peerA.WriteToUDP(makeWGInit(0x1002), relayA)
+	_, _ = readUDPWithTimeout(t, peerB, time.Second)
+	time.Sleep(18 * time.Millisecond)
+	_, _ = peerB.WriteToUDP(makeWGResp(0x2002, 0x1002), relayB)
+	_, _ = readUDPWithTimeout(t, peerA, time.Second)
+	time.Sleep(14 * time.Millisecond)
+	_, _ = peerA.WriteToUDP(makeWGDataWithCounter(0x2002, 0, []byte("rekey-0")), relayA)
+	_, _ = readUDPWithTimeout(t, peerB, time.Second)
+	eng.SweepAll(time.Now().Add(5 * time.Second))
+
+	st := eng.GetStats("q-1")
+	if st.SideARttMs <= 0 || st.SideBRttMs <= 0 {
+		t.Fatalf("expected both SideARttMs and SideBRttMs > 0, got A=%.1f B=%.1f", st.SideARttMs, st.SideBRttMs)
+	}
+	if st.SideAJitterMs < 0 || st.SideBJitterMs < 0 {
+		t.Fatalf("expected jitter >= 0 on both sides after 2 handshakes, got A=%.1f B=%.1f", st.SideAJitterMs, st.SideBJitterMs)
+	}
+	if st.SideAReorderedPackets != 1 {
+		t.Fatalf("expected SideAReorderedPackets=1, got %d", st.SideAReorderedPackets)
+	}
+	if st.SideALostPackets != 2 {
+		t.Fatalf("expected SideALostPackets=2 (counters 4 & 5), got %d", st.SideALostPackets)
+	}
+	if st.SideALossPct <= 0 {
+		t.Fatalf("expected SideALossPct > 0, got %.2f", st.SideALossPct)
+	}
+}
+
+func TestHealthMonitorOutageLifecycleAndBuckets(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	portA := reserveFreeUDPPort(t)
+	portB := reserveFreeUDPPort(t)
+	if portA == portB {
+		portB = reserveFreeUDPPort(t)
+	}
+
+	if _, err := st.CreateRelay(store.RelayRecord{
+		ID:      "mon-rel-1",
+		PortA:   portA,
+		PortB:   portB,
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("CreateRelay: %v", err)
+	}
+
+	eng := NewEngine("127.0.0.1")
+	defer eng.Shutdown()
+	if err := eng.StartTunnel(TunnelConfig{ID: "mon-rel-1", PortA: portA, PortB: portB, Enabled: true}); err != nil {
+		t.Fatalf("StartTunnel: %v", err)
+	}
+
+	mon := NewHealthMonitor(eng, st)
+
+	// 1. Before any traffic: SampleNow must NOT create fake outages for unobserved sides
+	baseTime := time.Now()
+	mon.SampleNow(baseTime)
+	report0, err := mon.BuildHealthReport("1h", "", baseTime)
+	if err != nil {
+		t.Fatalf("BuildHealthReport initial: %v", err)
+	}
+	if len(report0.Outages) != 0 {
+		t.Fatalf("expected 0 outages before ever seen, got %d", len(report0.Outages))
+	}
+
+	// 2. Side A sends a packet -> Side A becomes ONLINE (everSeen=true), Side B still unobserved
+	peerA, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 0})
+	defer peerA.Close()
+	_, _ = peerA.WriteToUDP(makeWGInit(0x5555), &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: portA})
+	time.Sleep(30 * time.Millisecond)
+
+	tOnline := time.Now()
+	mon.SampleNow(tOnline)
+
+	// 3. Advance clock by 120s (> SideOnlineThreshold=90s) -> Side A transitions ONLINE -> OFFLINE (outage starts!)
+	tDown := tOnline.Add(120 * time.Second)
+	mon.SampleNow(tDown)
+
+	reportDown, err := mon.BuildHealthReport("1h", "", tDown)
+	if err != nil {
+		t.Fatalf("BuildHealthReport down: %v", err)
+	}
+	if len(reportDown.Outages) != 1 || reportDown.Outages[0].Side != "A" || reportDown.Outages[0].EndedAt != 0 {
+		t.Fatalf("expected 1 ongoing outage on side A, got %+v", reportDown.Outages)
+	}
+
+	// 4. Side A sends packet again -> real wall clock is within 90s of lastSeen, resolving the outage
+	_, _ = peerA.WriteToUDP(makeWGInit(0x5556), &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: portA})
+	time.Sleep(30 * time.Millisecond)
+	tRecover := time.Now()
+	mon.SampleNow(tRecover)
+	if err := mon.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+
+	reportUp, err := mon.BuildHealthReport("1h", "", tRecover)
+	if err != nil {
+		t.Fatalf("BuildHealthReport recovered: %v", err)
+	}
+	if len(reportUp.Outages) != 1 || reportUp.Outages[0].EndedAt == 0 {
+		t.Fatalf("expected 1 resolved outage on side A, got %+v", reportUp.Outages)
+	}
+
+	var sideA *RelaySideHealth
+	for i := range reportUp.Sides {
+		if reportUp.Sides[i].RelayID == "mon-rel-1" && reportUp.Sides[i].Side == "A" {
+			sideA = &reportUp.Sides[i]
+		}
+	}
+	if sideA == nil || !sideA.EverSeen || sideA.SamplesTotal < 3 || sideA.OutageCount != 1 {
+		t.Fatalf("unexpected Side A health summary: %+v", sideA)
+	}
 }

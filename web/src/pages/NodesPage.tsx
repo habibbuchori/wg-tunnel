@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Activity,
+  BarChart2,
   Edit3,
   KeyRound,
   Plus,
@@ -17,14 +18,16 @@ import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
 import { NodeModal, type AutoConnectHubOptions } from '../components/NodeModal';
 import { TunnelConfigModal } from '../components/TunnelConfigModal';
 import { evaluateNodeStatus, formatRelativeTime } from '../generators/connectionStatus';
+import { formatLossPct } from '../generators/nodeMonitoring';
 import { formatBytes } from '../generators/networkUtils';
 import type { NodeItem, NodeRole, TunnelItem } from '../types/vault';
 
 interface NodesPageProps {
   onExportNode: (node: NodeItem) => void;
+  onOpenMonitoring?: (nodeId: string) => void;
 }
 
-export function NodesPage({ onExportNode }: NodesPageProps) {
+export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
   const { vault, relays, saveVault, refreshRelays } = useApp();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | NodeRole>('all');
@@ -275,7 +278,9 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
                           {conn.totalTunnels === 0
                             ? 'Belum terhubung tunnel'
                             : conn.lastSeen
-                            ? `${formatRelativeTime(conn.lastSeen)} · ${formatBytes(conn.totalRxBytes + conn.totalTxBytes)}`
+                            ? `${formatRelativeTime(conn.lastSeen)} · ${formatBytes(conn.totalRxBytes + conn.totalTxBytes)}${
+                                conn.lossPct !== null ? ` · Loss ${formatLossPct(conn.lossPct)}` : ''
+                              }`
                             : 'Belum ada paket masuk'}
                         </div>
                       </td>
@@ -294,6 +299,17 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
                       </td>
                       <td className="px-5 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
+                          {attachedTunnels.length > 0 && onOpenMonitoring && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMonitoring(node.id)}
+                              title="Lihat riwayat kualitas & downtime node ini"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                            >
+                              <BarChart2 className="w-3.5 h-3.5 text-sky-400" />
+                              Riwayat
+                            </button>
+                          )}
                           {attachedTunnels.length > 0 && (
                             <button
                               type="button"
