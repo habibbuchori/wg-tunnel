@@ -26,7 +26,7 @@ import { formatBytes } from '../generators/networkUtils';
 import type { TunnelItem } from '../types/vault';
 
 export function TunnelsPage() {
-  const { vault, relays, portRange, saveVault, refreshRelays } = useApp();
+  const { vault, relays, architectureMode, hubStatus, portRange, saveVault, refreshRelays, refreshHubStatus } = useApp();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTunnel, setEditingTunnel] = useState<TunnelItem | null>(null);
   const [deletingTunnel, setDeletingTunnel] = useState<TunnelItem | null>(null);
@@ -76,20 +76,31 @@ export function TunnelsPage() {
       return;
     }
 
-    const createdRelay = await apiClient.createRelay({
-      portA: input.customPortA,
-      portB: input.customPortB,
-      enabled: true,
-    });
+    let relayId: string = crypto.randomUUID();
+    let portA = vault.settings.hub?.listenPort || hubStatus?.hub.listenPort || portRange.min || 40000;
+    let portB = portA;
+    let allocatedOnVPS = false;
+
+    if (architectureMode === 'zero_knowledge') {
+      const createdRelay = await apiClient.createRelay({
+        portA: input.customPortA,
+        portB: input.customPortB,
+        enabled: true,
+      });
+      relayId = createdRelay.id;
+      portA = createdRelay.portA;
+      portB = createdRelay.portB;
+      allocatedOnVPS = true;
+    }
 
     const createdTunnel: TunnelItem = {
       id: crypto.randomUUID(),
-      relayId: createdRelay.id,
+      relayId,
       groupId: input.groupId,
       nodeAId: input.nodeAId,
       nodeBId: input.nodeBId,
-      portA: createdRelay.portA,
-      portB: createdRelay.portB,
+      portA,
+      portB,
       presharedKey: input.presharedKey,
       allowALanToB: input.allowALanToB,
       allowBLanToA: input.allowBLanToA,
@@ -108,10 +119,14 @@ export function TunnelsPage() {
         draft.tunnels.push(createdTunnel);
         return draft;
       });
-      await refreshRelays();
+      if (allocatedOnVPS) {
+        await refreshRelays();
+      }
       setConfigTunnel(createdTunnel);
     } catch (err) {
-      await apiClient.deleteRelay(createdRelay.id).catch(() => {});
+      if (allocatedOnVPS) {
+        await apiClient.deleteRelay(relayId).catch(() => {});
+      }
       throw err;
     }
   };
@@ -121,15 +136,21 @@ export function TunnelsPage() {
     setError(null);
     try {
       const nextEnabled = !tun.enabled;
-      await apiClient.patchRelay(tun.relayId, { enabled: nextEnabled });
+      if (architectureMode === 'zero_knowledge') {
+        await apiClient.patchRelay(tun.relayId, { enabled: nextEnabled });
+      }
       await saveVault((draft) => {
         const target = draft.tunnels.find((t) => t.id === tun.id);
         if (target) target.enabled = nextEnabled;
         return draft;
       });
-      await refreshRelays();
+      if (architectureMode === 'vps_hub') {
+        await refreshHubStatus();
+      } else {
+        await refreshRelays();
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal mengubah status relay.');
+      setError(err instanceof Error ? err.message : 'Gagal mengubah status tunnel.');
     } finally {
       setBusyId(null);
     }
@@ -140,12 +161,18 @@ export function TunnelsPage() {
     setBusyId(deletingTunnel.id);
     setError(null);
     try {
-      await apiClient.deleteRelay(deletingTunnel.relayId).catch(() => {});
+      if (architectureMode === 'zero_knowledge') {
+        await apiClient.deleteRelay(deletingTunnel.relayId).catch(() => {});
+      }
       await saveVault((draft) => {
         draft.tunnels = draft.tunnels.filter((t) => t.id !== deletingTunnel.id);
         return draft;
       });
-      await refreshRelays();
+      if (architectureMode === 'vps_hub') {
+        await refreshHubStatus();
+      } else {
+        await refreshRelays();
+      }
       setDeletingTunnel(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal menghapus tunnel.');

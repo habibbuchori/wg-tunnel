@@ -1,9 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { ApiError, apiClient, getRuntimeMeta, type RuntimeMeta } from '../api/client';
 import { decryptVault, DEFAULT_KDF_ITERATIONS, encryptVault } from '../crypto/vaultCrypto';
-import { computeRelayRates } from '../generators/networkUtils';
+import { computeRelayRates, buildVpsHubSyncPayload } from '../generators/networkUtils';
 import type {
+  ArchitectureMode,
   EncryptedVaultPayload,
+  HubStatusResponse,
   RelayInfo,
   RelayLiveRate,
   ServerStatus,
@@ -29,6 +31,8 @@ interface AppContextValue {
   vaultMeta: { salt: string; iterations: number; version: number; updatedAt?: string } | null;
   vaultLocked: boolean;
   savingVault: boolean;
+  architectureMode: ArchitectureMode;
+  hubStatus: HubStatusResponse | null;
   relays: RelayInfo[];
   liveRates: Record<string, RelayLiveRate>;
   trafficHistory: TrafficHistoryPoint[];
@@ -46,6 +50,8 @@ interface AppContextValue {
   exportEncryptedBackup: () => Promise<EncryptedVaultPayload>;
   importEncryptedBackup: (backup: EncryptedVaultPayload, backupPassphrase: string) => Promise<{ created: number; updated: number }>;
   refreshRelays: () => Promise<void>;
+  refreshHubStatus: () => Promise<HubStatusResponse | null>;
+  switchArchitectureMode: (mode: ArchitectureMode, hubListenPort?: number) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -62,11 +68,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     updatedAt?: string;
   } | null>(null);
   const [savingVault, setSavingVault] = useState(false);
+  const [hubStatus, setHubStatus] = useState<HubStatusResponse | null>(null);
   const [relays, setRelays] = useState<RelayInfo[]>([]);
   const [liveRates, setLiveRates] = useState<Record<string, RelayLiveRate>>({});
   const [trafficHistory, setTrafficHistory] = useState<TrafficHistoryPoint[]>([]);
   const [trafficEvents, setTrafficEvents] = useState<TrafficActivityEvent[]>([]);
   const [portRange, setPortRange] = useState<{ min: number; max: number }>({ min: 40000, max: 49999 });
+
+  const architectureMode: ArchitectureMode =
+    status?.security?.architectureMode === 'vps_hub' ? 'vps_hub' : 'zero_knowledge';
 
   // Master passphrase & live telemetry baselines live ONLY in volatile React refs
   const passphraseRef = useRef<string | null>(null);
@@ -84,6 +94,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     prevPollAtRef.current = 0;
     setVault(null);
     setVaultMeta(null);
+    setHubStatus(null);
     setRelays([]);
     setLiveRates({});
     setTrafficHistory([]);
@@ -202,6 +213,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [lockVault, refreshStatus]);
 
+  const refreshHubStatus = useCallback(async () => {
+    try {
+      const hs = await apiClient.getHubStatus();
+      setHubStatus(hs);
+      return hs;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        lockVault();
+        await refreshStatus();
+      }
+      return null;
+    }
+  }, [lockVault, refreshStatus]);
+
   useEffect(() => {
     (async () => {
       setLoading(true);
@@ -210,15 +235,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     })();
   }, [refreshStatus]);
 
-  // Poll live Blind UDP Relay telemetry every 2s while unlocked for smooth traffic animations
+  // Poll live telemetry every 2s while unlocked (Blind Relays in zero_knowledge, VPS Hub in vps_hub)
   useEffect(() => {
     if (!vault || !status?.authenticated) return;
-    void refreshRelays();
-    const timer = window.setInterval(() => {
+    if (architectureMode === 'vps_hub') {
+      void refreshHubStatus();
+    } else {
       void refreshRelays();
+    }
+    const timer = window.setInterval(() => {
+      if (architectureMode === 'vps_hub') {
+        void refreshHubStatus();
+      } else {
+        void refreshRelays();
+      }
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [vault, status?.authenticated, refreshRelays]);
+  }, [vault, status?.authenticated, architectureMode, refreshRelays, refreshHubStatus]);
 
   // Auto-lock vault after 15 minutes of user inactivity
   useEffect(() => {
@@ -251,8 +284,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       version: encrypted.version,
       updatedAt: encrypted.updatedAt,
     });
-    await refreshRelays();
-  }, [refreshRelays]);
+    if (architectureMode === 'vps_hub') {
+      const hs = await refreshHubStatus();
+      if (hs?.hub?.publicKey) {
+        setVault((prev) =>
+          prev
+            ? {
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  hub: {
+                    publicKey: hs.hub.publicKey,
+                    listenPort: hs.hub.listenPort,
+                    hubIp: hs.hub.hubIp,
+                  },
+                },
+              }
+            : prev,
+        );
+      }
+    } else {
+      await refreshRelays();
+    }
+  }, [architectureMode, refreshHubStatus, refreshRelays]);
 
   const setUnlockedAfterSetup = useCallback(
     (data: VaultData, payload: EncryptedVaultPayload, passphrase: string) => {
@@ -305,6 +359,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           version: res.version,
           updatedAt: res.updatedAt,
         });
+        if (architectureMode === 'vps_hub') {
+          try {
+            const synced = await apiClient.syncHub(buildVpsHubSyncPayload(nextData));
+            setHubStatus(synced);
+          } catch {
+            // non-fatal; hub sync can be retried
+          }
+        }
         return nextData;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -316,7 +378,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSavingVault(false);
       }
     },
-    [vault, vaultMeta, lockVault, refreshStatus],
+    [vault, vaultMeta, architectureMode, lockVault, refreshStatus],
+  );
+
+  const switchArchitectureMode = useCallback(
+    async (mode: ArchitectureMode, hubListenPort?: number) => {
+      if (!vault) throw new Error('Vault harus unlocked untuk mengganti mode.');
+      const res = await apiClient.switchArchitectureMode({
+        mode,
+        hubListenPort,
+        vpnCidr: vault.settings.vpnCidr,
+      });
+      await refreshStatus();
+      if (res.architectureMode === 'vps_hub' && res.hub) {
+        const updatedVault = await saveVault((draft) => {
+          draft.settings.hub = {
+            publicKey: res.hub!.publicKey,
+            listenPort: res.hub!.listenPort,
+            hubIp: res.hub!.hubIp,
+          };
+          return draft;
+        });
+        const synced = await apiClient.syncHub(buildVpsHubSyncPayload(updatedVault));
+        setHubStatus(synced);
+      } else {
+        setHubStatus(null);
+        await saveVault((draft) => {
+          draft.settings.hub = undefined;
+          return draft;
+        });
+        await refreshRelays();
+      }
+    },
+    [vault, refreshStatus, saveVault, refreshRelays],
   );
 
   const changeMasterPassphrase = useCallback(
@@ -416,6 +510,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         vaultMeta,
         vaultLocked: Boolean(status?.authenticated && !vault),
         savingVault,
+        architectureMode,
+        hubStatus,
         relays,
         liveRates,
         trafficHistory,
@@ -431,6 +527,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         exportEncryptedBackup,
         importEncryptedBackup,
         refreshRelays,
+        refreshHubStatus,
+        switchArchitectureMode,
       }}
     >
       {children}

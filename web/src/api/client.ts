@@ -1,11 +1,18 @@
 import type {
+  ArchitectureMode,
   AuditLogEntry,
   EncryptedVaultPayload,
+  HubStatusResponse,
+  HubSyncPayload,
+  MikroTikSyncPayload,
+  MikroTikSyncResult,
+  MikroTikTestResult,
   MonitoringHealthResponse,
   MonitoringRange,
   RelayInfo,
   RelayProbeResult,
   ServerStatus,
+  VpsHubSettings,
 } from '../types/vault';
 
 export class ApiError extends Error {
@@ -42,8 +49,8 @@ function apiUrl(path: string): string {
   return `${basePath}${path}`;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(path), {
+async function requestRaw<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
     credentials: 'include',
     ...init,
     headers: {
@@ -73,6 +80,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return requestRaw<T>(apiUrl(path), init);
+}
+
 export const apiClient = {
   getStatus(): Promise<ServerStatus> {
     return request<ServerStatus>('/api/status');
@@ -91,7 +102,15 @@ export const apiClient = {
     password: string;
     totpCode: string;
     initialVault: EncryptedVaultPayload;
-  }): Promise<{ username: string; recoveryCodes: string[] }> {
+    architectureMode?: ArchitectureMode;
+    hubListenPort?: number;
+    vpnCidr?: string;
+  }): Promise<{
+    username: string;
+    recoveryCodes: string[];
+    architectureMode?: ArchitectureMode;
+    hub?: VpsHubSettings & { vpnCidr?: string };
+  }> {
     return request('/api/setup/complete', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -189,5 +208,50 @@ export const apiClient = {
 
   getAuditLogs(): Promise<{ logs: AuditLogEntry[] }> {
     return request('/api/security/audit');
+  },
+
+  getHubStatus(): Promise<HubStatusResponse> {
+    return request<HubStatusResponse>('/api/hub/status');
+  },
+
+  syncHub(payload: HubSyncPayload): Promise<HubStatusResponse> {
+    return request<HubStatusResponse>('/api/hub/sync', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  switchArchitectureMode(payload: {
+    mode: ArchitectureMode;
+    hubListenPort?: number;
+    vpnCidr?: string;
+  }): Promise<{
+    architectureMode: ArchitectureMode;
+    hub?: VpsHubSettings & { vpnCidr?: string };
+  }> {
+    return request('/api/system/mode', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Local-UI ONLY endpoints (handled on 127.0.0.1 by wg-panel local-ui, NEVER sent to VPS!)
+  localTestMikroTik(target: {
+    url: string;
+    username: string;
+    password: string;
+    insecureTls: boolean;
+  }): Promise<MikroTikTestResult> {
+    return requestRaw<MikroTikTestResult>('/local-api/mikrotik/test', {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+  },
+
+  localSyncMikroTik(payload: MikroTikSyncPayload): Promise<MikroTikSyncResult> {
+    return requestRaw<MikroTikSyncResult>('/local-api/mikrotik/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

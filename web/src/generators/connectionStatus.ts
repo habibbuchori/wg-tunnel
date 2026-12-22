@@ -1,5 +1,6 @@
 import type {
   DiagnosisCode,
+  HubStatusResponse,
   NodeItem,
   RelayInfo,
   RelayStats,
@@ -162,10 +163,44 @@ export function evaluateNodeStatus(
   node: NodeItem,
   vault: VaultData,
   relays: RelayInfo[],
+  hubStatus?: HubStatusResponse | null,
 ): NodeConnectionSummary {
   const attached = vault.tunnels.filter(
     (t) => t.nodeAId === node.id || t.nodeBId === node.id,
   );
+
+  // In VPS Hub mode, read live peer status directly from wireguard-go Hub telemetry
+  if (hubStatus?.architectureMode === 'vps_hub') {
+    const peer = hubStatus.hub.peers.find((p) => p.publicKey === node.publicKey);
+    if (!peer) {
+      return {
+        state: 'offline',
+        label: 'BELUM SINKRON',
+        rttMs: null,
+        jitterMs: null,
+        lossPct: null,
+        roamCount: 0,
+        totalRxBytes: 0,
+        totalTxBytes: 0,
+        activeTunnels: 0,
+        totalTunnels: Math.max(attached.length, 1),
+      };
+    }
+    return {
+      state: peer.connected ? 'connected' : 'offline',
+      label: peer.connected ? 'TERHUBUNG KE VPS HUB' : 'OFFLINE / IDLE',
+      rttMs: null,
+      jitterMs: null,
+      lossPct: null,
+      roamCount: 0,
+      totalRxBytes: peer.rxBytes,
+      totalTxBytes: peer.txBytes,
+      lastSeen: peer.lastHandshakeAt,
+      activeTunnels: peer.connected ? 1 : 0,
+      totalTunnels: Math.max(attached.length, 1),
+    };
+  }
+
   if (attached.length === 0) {
     return {
       state: 'unlinked',

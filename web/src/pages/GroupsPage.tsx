@@ -4,6 +4,7 @@ import {
   Layers,
   Plus,
   Router,
+  Send,
   ShieldCheck,
   Smartphone,
   Terminal,
@@ -16,10 +17,11 @@ import type { AccessGroup, NodeItem } from '../types/vault';
 
 interface GroupsPageProps {
   onSyncHub: (hubNode: NodeItem) => void;
+  onPushHub?: (hubNode: NodeItem) => void;
 }
 
-export function GroupsPage({ onSyncHub }: GroupsPageProps) {
-  const { vault, relays, saveVault } = useApp();
+export function GroupsPage({ onSyncHub, onPushHub }: GroupsPageProps) {
+  const { vault, relays, architectureMode, saveVault } = useApp();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<AccessGroup | null>(null);
   const [preset, setPreset] = useState<GroupPreset>(null);
@@ -319,20 +321,50 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
                   </div>
                 </div>
 
-                {/* Footer Action: 1-Click Sync Script to Hub */}
+                {/* Footer Action: 1-Click Push API / Sync Script (or Auto-Sync in VPS Hub Mode) */}
                 {hub && (
-                  <div className="pt-2 border-t border-zinc-800/70 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-zinc-500">
-                      Setelah ubah izin grup, sync 1x ke Gateway Pusat.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onSyncHub(hub)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Terminal className="w-3.5 h-3.5 text-emerald-400" />
-                      Sync ke {hub.name}
-                    </button>
+                  <div className="pt-2 border-t border-zinc-800/70 flex flex-wrap items-center justify-between gap-2">
+                    {architectureMode === 'vps_hub' ? (
+                      <>
+                        <span className="text-[11px] text-emerald-400/90">
+                          Mode VPS Hub: izin grup otomatis diterapkan di VPS tanpa perlu ubah MikroTik Pusat.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSyncHub(hub)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+                          Config {hub.name}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-zinc-500">
+                          Setelah ubah izin grup, push via API atau sync 1x ke Gateway Pusat.
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onPushHub && hub.platform === 'mikrotik_v7' && (
+                            <button
+                              type="button"
+                              onClick={() => onPushHub(hub)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Push API
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onSyncHub(hub)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 transition-colors cursor-pointer"
+                          >
+                            <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                            Sync Script
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

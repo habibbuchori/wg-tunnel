@@ -89,6 +89,19 @@ type OutageEvent struct {
 	DurationSec int64  `json:"durationSec"`
 }
 
+// VPSHubState persists the userspace WireGuard Hub configuration ONLY when the admin
+// explicitly chooses architecture_mode = "vps_hub". In "zero_knowledge" mode this table is empty.
+type VPSHubState struct {
+	Enabled       bool   `json:"enabled"`
+	ListenPort    int    `json:"listenPort"`
+	HubIP         string `json:"hubIp"`
+	VPNCidr       string `json:"vpnCidr"`
+	PrivateKeyEnc string `json:"-"`
+	PublicKey     string `json:"publicKey"`
+	ConfigJSON    string `json:"configJson"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
 // Store wraps pure-Go SQLite persistence.
 // It stores ONLY encrypted vault blobs, admin auth records, opaque relay port pairs,
 // and minimal security audit events — zero plaintext VPN keys or node metadata.
@@ -211,6 +224,24 @@ CREATE TABLE IF NOT EXISTS relay_outages (
 
 CREATE INDEX IF NOT EXISTS idx_relay_outages_relay_side ON relay_outages(relay_id, side, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_relay_outages_started ON relay_outages(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS system_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS vps_hub_state (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	enabled INTEGER NOT NULL DEFAULT 0,
+	listen_port INTEGER NOT NULL DEFAULT 40000,
+	hub_ip TEXT NOT NULL DEFAULT '10.100.0.254',
+	vpn_cidr TEXT NOT NULL DEFAULT '10.100.0.0/24',
+	private_key_enc TEXT NOT NULL DEFAULT '',
+	public_key TEXT NOT NULL DEFAULT '',
+	config_json TEXT NOT NULL DEFAULT '{}',
+	updated_at TEXT NOT NULL
+);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -883,4 +914,87 @@ func (s *Store) RollupAndPruneHealthData(rollupBeforeTs, bucketCutoffTs, outageC
 	}
 
 	return tx.Commit()
+}
+
+// GetArchitectureMode returns "zero_knowledge" (default) or "vps_hub".
+func (s *Store) GetArchitectureMode() (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM system_settings WHERE key = 'architecture_mode'`).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "zero_knowledge", nil
+	}
+	if err != nil {
+		return "zero_knowledge", err
+	}
+	if val == "vps_hub" {
+		return "vps_hub", nil
+	}
+	return "zero_knowledge", nil
+}
+
+// SetArchitectureMode persists "zero_knowledge" or "vps_hub".
+func (s *Store) SetArchitectureMode(mode string) error {
+	if mode != "zero_knowledge" && mode != "vps_hub" {
+		return fmt.Errorf("invalid architecture mode %q", mode)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.db.Exec(`
+		INSERT INTO system_settings (key, value, updated_at)
+		VALUES ('architecture_mode', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		mode, now,
+	)
+	return err
+}
+
+// GetVPSHubState retrieves the persisted VPS WireGuard Hub state if configured.
+func (s *Store) GetVPSHubState() (*VPSHubState, error) {
+	var st VPSHubState
+	var enabledInt int
+	err := s.db.QueryRow(`
+		SELECT enabled, listen_port, hub_ip, vpn_cidr, private_key_enc, public_key, config_json, updated_at
+		FROM vps_hub_state WHERE id = 1`).
+		Scan(&enabledInt, &st.ListenPort, &st.HubIP, &st.VPNCidr, &st.PrivateKeyEnc, &st.PublicKey, &st.ConfigJSON, &st.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	st.Enabled = enabledInt != 0
+	return &st, nil
+}
+
+// SaveVPSHubState upserts the single VPS Hub state row.
+func (s *Store) SaveVPSHubState(st VPSHubState) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	enabledInt := 0
+	if st.Enabled {
+		enabledInt = 1
+	}
+	cfgJSON := st.ConfigJSON
+	if strings.TrimSpace(cfgJSON) == "" {
+		cfgJSON = "{}"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO vps_hub_state (id, enabled, listen_port, hub_ip, vpn_cidr, private_key_enc, public_key, config_json, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			enabled = excluded.enabled,
+			listen_port = excluded.listen_port,
+			hub_ip = excluded.hub_ip,
+			vpn_cidr = excluded.vpn_cidr,
+			private_key_enc = excluded.private_key_enc,
+			public_key = excluded.public_key,
+			config_json = excluded.config_json,
+			updated_at = excluded.updated_at`,
+		enabledInt, st.ListenPort, st.HubIP, st.VPNCidr, st.PrivateKeyEnc, st.PublicKey, cfgJSON, now,
+	)
+	return err
+}
+
+// ClearVPSHubState wipes all VPS Hub keys and peer configs when returning to zero_knowledge mode.
+func (s *Store) ClearVPSHubState() error {
+	_, err := s.db.Exec(`DELETE FROM vps_hub_state`)
+	return err
 }

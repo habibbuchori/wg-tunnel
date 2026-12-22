@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MonitoringHealthResponse, RelayInfo, RelayStats, VaultData } from '../types/vault';
 import {
+  buildMikroTikSyncPayload,
   generateMikroTikFullScript,
   generateMikroTikIncrementalPeerScript,
   generateMikroTikPeersSyncScript,
@@ -8,6 +9,7 @@ import {
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
 import {
   allocateNextTunnelIp,
+  buildVpsHubSyncPayload,
   computeNodePeerLinks,
   computeRelayRates,
   detectAllowedIpConflicts,
@@ -742,5 +744,78 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     expect(sby.ongoingOutageSec).toBe(210);
     expect(sby.roamCount).toBe(4);
     expect(sby.quality.grade).toBe('poor');
+  });
+
+  it('builds structured MikroTik REST push payloads and single-peer VPS Hub configs', () => {
+    const hubVault: VaultData = {
+      ...sampleVault,
+      settings: {
+        ...sampleVault.settings,
+        hub: {
+          publicKey: 'VPS_HUB_PUB_KEY_BASE64_AAAAAAAAAAAAAAAAAAAA=',
+          listenPort: 40000,
+          hubIp: '10.100.0.254',
+        },
+      },
+      groups: [
+        {
+          id: 'grp-erp',
+          name: 'ERP Users',
+          hubNodeId: 'hub-1',
+          hubAccessMode: 'specific_targets',
+          allowedHubTargets: ['192.168.0.111/32'],
+          allowMemberLan: false,
+          allowInterMember: false,
+          enforceFirewallAcl: true,
+          enableNatToLan: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      tunnels: [
+        sampleVault.tunnels[0],
+        { ...sampleVault.tunnels[2], groupId: 'grp-erp' },
+      ],
+    };
+
+    // 1. Opsi 1: MikroTik REST sync payload in zero_knowledge mode carries exact peers, routes & top-to-bottom ACL
+    const pushPayload = buildMikroTikSyncPayload(
+      hubVault.nodes[0],
+      hubVault,
+      { url: 'http://192.168.0.1', username: 'admin', password: 'pw', insecureTls: true },
+      { interfaceName: 'wg-pusat', includeFirewall: true, syncMode: 'sync', mode: 'zero_knowledge' },
+    );
+    expect(pushPayload.peers).toHaveLength(2);
+    expect(pushPayload.acl?.tag).toBe('WGP-ACL:wg-pusat');
+    const lastFilter = pushPayload.acl!.filterRules[pushPayload.acl!.filterRules.length - 1];
+    expect(lastFilter.action).toBe('drop');
+    expect(pushPayload.acl!.natRules.some((n) => n.comment.includes('ERP Users'))).toBe(true);
+
+    // 2. VPS Hub mode: MikroTik Pusat gets ONLY 1 peer (VPS Hub) covering 10.100.0.0/24 + branch LAN
+    const hubLinks = computeNodePeerLinks(hubVault.nodes[0], hubVault, 'vps_hub');
+    expect(hubLinks).toHaveLength(1);
+    expect(hubLinks[0].remoteNode.publicKey).toBe('VPS_HUB_PUB_KEY_BASE64_AAAAAAAAAAAAAAAAAAAA=');
+    expect(hubLinks[0].localVpsPort).toBe(40000);
+    expect(hubLinks[0].allowedIps).toContain('10.100.0.0/24');
+    expect(hubLinks[0].allowedIps).toContain('192.168.10.0/24');
+
+    // Client in VPS Hub mode gets 1 peer (VPS Hub) with only allowed ERP IP + Hub IP
+    const clientConf = generateWireGuardClientConf(hubVault.nodes[3], hubVault, 'vps_hub');
+    expect(clientConf).toContain('PublicKey = VPS_HUB_PUB_KEY_BASE64_AAAAAAAAAAAAAAAAAAAA=');
+    expect(clientConf).toContain('Endpoint = 203.0.113.10:40000');
+    expect(clientConf).toContain('192.168.0.111/32');
+    expect(clientConf).not.toContain('192.168.1.0/24');
+
+    // 3. VPS Hub sync payload compiles all peers + target routes on Hub + strict ACL rules
+    const syncPayload = buildVpsHubSyncPayload(hubVault);
+    expect(syncPayload.enforceAcl).toBe(true);
+    const hubPeer = syncPayload.peers.find((p) => p.nodeId === 'hub-1')!;
+    expect(hubPeer.allowedIps).toContain('192.168.1.0/24');
+    expect(hubPeer.allowedIps).toContain('192.168.0.111/32');
+    expect(
+      syncPayload.aclRules.some(
+        (r) => r.srcCidrs.includes('10.100.0.10/32') && r.dstCidrs.includes('192.168.0.111/32'),
+      ),
+    ).toBe(true);
   });
 });

@@ -1,6 +1,21 @@
+export type ArchitectureMode = 'zero_knowledge' | 'vps_hub';
 export type NodeRole = 'hub' | 'branch' | 'client';
 export type NodePlatform = 'mikrotik_v7' | 'linux_server' | 'wg_client';
 export type HubAccessMode = 'gateway_only' | 'specific_targets' | 'all_hub_lan';
+
+export interface MikroTikApiConfig {
+  url: string;           // e.g. "http://192.168.0.1" or "https://10.100.0.1"
+  username: string;      // e.g. "admin"
+  password?: string;     // Stored ONLY inside AES-256-GCM Vault (never plaintext on VPS)
+  interfaceName?: string;// e.g. "wg-pusat"
+  insecureTls?: boolean; // Allow self-signed RouterOS www-ssl certificate
+}
+
+export interface VpsHubSettings {
+  publicKey: string;
+  listenPort: number;
+  hubIp: string;
+}
 
 export interface AccessGroup {
   id: string;
@@ -17,10 +32,11 @@ export interface AccessGroup {
 }
 
 export interface NetworkSettings {
-  vpsPublicHost: string; // Public IP or DNS hostname of the VPS Blind Relay
+  vpsPublicHost: string; // Public IP or DNS hostname of the VPS
   vpnCidr: string;       // e.g. "10.100.0.0/24"
   defaultDns: string;    // e.g. "1.1.1.1"
   defaultKeepalive: number; // default 25s
+  hub?: VpsHubSettings;  // Populated when architectureMode === 'vps_hub'
 }
 
 export interface NodeItem {
@@ -34,6 +50,7 @@ export interface NodeItem {
   publicKey: string;       // 44-char base64 Curve25519 public key
   privateKey?: string;     // Optional; stored ONLY inside client-side AES-256-GCM vault
   storePrivateKey: boolean;
+  mikrotikApi?: MikroTikApiConfig; // Optional; stored ONLY inside client-side AES-256-GCM vault
   notes: string;
   createdAt: string;
 }
@@ -258,6 +275,141 @@ export interface SecurityPosture {
   certFingerprintSha256: string;
   relayPortMin: number;
   relayPortMax: number;
+  architectureMode?: ArchitectureMode;
+}
+
+export interface HubPeerConfig {
+  nodeId: string;
+  name?: string;
+  publicKey: string;
+  presharedKey?: string;
+  allowedIps: string[];
+  keepaliveSec?: number;
+}
+
+export interface HubACLRule {
+  srcCidrs: string[];
+  dstCidrs: string[];
+}
+
+export interface HubSyncPayload {
+  vpnCidr: string;
+  hubIp?: string;
+  listenPort?: number;
+  enforceAcl: boolean;
+  peers: HubPeerConfig[];
+  aclRules: HubACLRule[];
+}
+
+export interface HubPeerStats {
+  publicKey: string;
+  connected: boolean;
+  hasEndpoint: boolean;
+  lastHandshakeAt?: string;
+  rxBytes: number;
+  txBytes: number;
+}
+
+export interface HubStatus {
+  running: boolean;
+  listenPort: number;
+  publicKey: string;
+  hubIp: string;
+  vpnCidr: string;
+  peerCount: number;
+  forwardedPackets: number;
+  aclDroppedPackets: number;
+  icmpReplies: number;
+  peers: HubPeerStats[];
+}
+
+export interface HubStatusResponse {
+  architectureMode: ArchitectureMode;
+  hub: HubStatus;
+}
+
+export interface MikroTikTestResult {
+  ok: boolean;
+  identity: string;
+  version: string;
+  boardName: string;
+  wireGuardInterfaces: string[];
+  peerCount: number;
+}
+
+export interface MikroTikSyncStep {
+  action: string;
+  detail: string;
+  ok: boolean;
+}
+
+export interface MikroTikSyncResult {
+  ok: boolean;
+  routerIdentity: string;
+  routerVersion: string;
+  interfaceCreated: boolean;
+  interfaceUpdated: boolean;
+  addressAdded: boolean;
+  peersAdded: number;
+  peersUpdated: number;
+  peersRemoved: number;
+  routesAdded: number;
+  aclRulesApplied: number;
+  natRulesApplied: number;
+  steps: MikroTikSyncStep[];
+}
+
+export interface MikroTikSyncPayload {
+  target: {
+    url: string;
+    username: string;
+    password: string;
+    insecureTls: boolean;
+  };
+  interfaceName: string;
+  mode: 'full' | 'sync';
+  listenPort: number;
+  privateKey?: string;
+  tunnelAddressCidr: string;
+  nodeComment: string;
+  peers: Array<{
+    name: string;
+    publicKey: string;
+    presharedKey?: string;
+    endpointAddress: string;
+    endpointPort: number;
+    allowedAddress: string;
+    keepaliveSec: number;
+    comment: string;
+  }>;
+  routes: Array<{
+    dstAddress: string;
+    comment: string;
+  }>;
+  includeFirewall: boolean;
+  pruneRemovedPeers: boolean;
+  acl?: {
+    tag: string;
+    addressLists: Array<{ list: string; address: string; comment: string }>;
+    filterRules: Array<{
+      chain: string;
+      inInterface?: string;
+      outInterface?: string;
+      connectionState?: string;
+      srcAddressList?: string;
+      dstAddressList?: string;
+      action: string;
+      comment: string;
+    }>;
+    natRules: Array<{
+      chain: string;
+      outInterface?: string;
+      srcAddressList?: string;
+      dstAddressList?: string;
+      action: string;
+      comment: string;
+    }>;
+  };
 }
 
 export interface ServerStatus {

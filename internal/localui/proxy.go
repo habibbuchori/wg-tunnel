@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"wg-panel/internal/mikrotik"
 )
 
 // Options configures the Local Offline UI proxy run on the admin's own PC/laptop.
@@ -115,6 +118,11 @@ func NewHandler(opts Options, embeddedDist fs.FS) (http.Handler, error) {
 	fileSrv := http.FileServer(http.FS(subFS))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/local-api/mikrotik/") {
+			handleLocalMikroTikAPI(w, r)
+			return
+		}
+
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			proxy.ServeHTTP(w, r)
 			return
@@ -179,4 +187,68 @@ func rewriteLoopbackCookie(raw string) string {
 		out = append(out, trimmed)
 	}
 	return strings.Join(out, "; ")
+}
+
+func isLoopbackOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+func writeLocalJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func handleLocalMikroTikAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeLocalJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if !isLoopbackOrigin(r.Header.Get("Origin")) {
+		writeLocalJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin access to local-api forbidden"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024)
+	defer r.Body.Close()
+
+	switch r.URL.Path {
+	case "/local-api/mikrotik/test":
+		var target mikrotik.TargetConfig
+		if err := json.NewDecoder(r.Body).Decode(&target); err != nil {
+			writeLocalJSON(w, http.StatusBadRequest, map[string]string{"error": "payload JSON tidak valid"})
+			return
+		}
+		res, err := mikrotik.TestConnection(r.Context(), target)
+		if err != nil {
+			writeLocalJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeLocalJSON(w, http.StatusOK, res)
+
+	case "/local-api/mikrotik/sync":
+		var req mikrotik.SyncRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeLocalJSON(w, http.StatusBadRequest, map[string]string{"error": "payload sync JSON tidak valid"})
+			return
+		}
+		res, err := mikrotik.SyncNode(r.Context(), req)
+		if err != nil {
+			writeLocalJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeLocalJSON(w, http.StatusOK, res)
+
+	default:
+		writeLocalJSON(w, http.StatusNotFound, map[string]string{"error": "local endpoint not found"})
+	}
 }

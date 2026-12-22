@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
-import { Check, Copy, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Check, Copy, KeyRound, Lock, Server, ShieldCheck } from 'lucide-react';
 import QRCode from 'qrcode';
 import { apiClient } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { DEFAULT_KDF_ITERATIONS, encryptVault, isWebCryptoAvailable } from '../crypto/vaultCrypto';
-import { createEmptyVault } from '../types/vault';
+import { createEmptyVault, type ArchitectureMode } from '../types/vault';
 
 export function SetupWizard() {
-  const { refreshStatus, setUnlockedAfterSetup } = useApp();
+  const { status, refreshStatus, setUnlockedAfterSetup } = useApp();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
@@ -17,6 +17,11 @@ export function SetupWizard() {
   const [totpSecret, setTotpSecret] = useState('');
   const [totpQr, setTotpQr] = useState('');
   const [totpCode, setTotpCode] = useState('');
+
+  const [architectureMode, setArchitectureMode] = useState<ArchitectureMode>('zero_knowledge');
+  const [hubListenPort, setHubListenPort] = useState<number>(
+    status?.security?.relayPortMin ?? 40000,
+  );
 
   const [masterPassphrase, setMasterPassphrase] = useState('');
   const [confirmMaster, setConfirmMaster] = useState('');
@@ -93,7 +98,8 @@ export function SetupWizard() {
 
     setBusy(true);
     try {
-      const initialData = createEmptyVault(vpsPublicHost.trim(), vpnCidr.trim() || '10.100.0.0/24');
+      const normalizedCidr = vpnCidr.trim() || '10.100.0.0/24';
+      const initialData = createEmptyVault(vpsPublicHost.trim(), normalizedCidr);
       const encryptedVault = await encryptVault(initialData, masterPassphrase, {
         iterations: DEFAULT_KDF_ITERATIONS,
         version: 1,
@@ -105,7 +111,18 @@ export function SetupWizard() {
         password,
         totpCode: totpCode.trim(),
         initialVault: encryptedVault,
+        architectureMode,
+        hubListenPort: architectureMode === 'vps_hub' ? hubListenPort : undefined,
+        vpnCidr: normalizedCidr,
       });
+
+      if (res.architectureMode === 'vps_hub' && res.hub) {
+        initialData.settings.hub = {
+          publicKey: res.hub.publicKey,
+          listenPort: res.hub.listenPort,
+          hubIp: res.hub.hubIp,
+        };
+      }
 
       setRecoveryCodes(res.recoveryCodes);
       setUnlockedAfterSetup(initialData, encryptedVault, masterPassphrase);
@@ -238,10 +255,63 @@ export function SetupWizard() {
 
         {step === 3 && (
           <form onSubmit={handleFinishSetup} className="space-y-4">
+            {/* Architecture Mode Selection */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-zinc-200">
+                Pilih Mode Arsitektur VPN
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setArchitectureMode('zero_knowledge')}
+                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
+                    architectureMode === 'zero_knowledge'
+                      ? 'bg-emerald-500/12 border-emerald-500/50 text-zinc-100'
+                      : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <ShieldCheck className={`w-4 h-4 ${architectureMode === 'zero_knowledge' ? 'text-emerald-400' : 'text-zinc-500'}`} />
+                    <span>Zero-Knowledge Relay</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    <strong>0 kunci WG di VPS</strong> (E2EE penuh). Aman walau VPS disusupi. Dilengkapi 1-Klik Auto-Push ke MikroTik via Local UI.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setArchitectureMode('vps_hub')}
+                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5 ${
+                    architectureMode === 'vps_hub'
+                      ? 'bg-sky-500/12 border-sky-500/50 text-zinc-100'
+                      : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <Server className={`w-4 h-4 ${architectureMode === 'vps_hub' ? 'text-sky-400' : 'text-zinc-500'}`} />
+                    <span>VPS Hub WireGuard</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    <strong>Paling Praktis:</strong> MikroTik Pusat cukup <strong>1 peer ke VPS</strong>. Tambah/hapus user instan tanpa sentuh MikroTik lagi.
+                  </p>
+                </button>
+              </div>
+
+              {architectureMode === 'vps_hub' && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-start gap-2 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Catatan Keamanan VPS Hub:</strong> VPS menjalankan interface WireGuard Hub userspace sehingga menyimpan kunci Hub &amp; meneruskan paket. Jika VPS disusupi, target LAN yang dibuka ke VPS dapat diakses dari VPS. Mode ini bisa diganti kapan saja di Pengaturan.
+                  </span>
+                </div>
+              )}
+            </div>
+
             <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 leading-relaxed flex gap-2.5">
               <Lock className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
               <span>
-                <strong>Zero-Knowledge Guarantee:</strong> Master Passphrase ini digunakan untuk mengenkripsi seluruh data VPN (nama cabang, subnet LAN, kunci WireGuard) dengan <strong>AES-256-GCM di browser Anda</strong>. Passphrase ini <strong>TIDAK PERNAH dikirim ke VPS</strong>. Jangan sampai lupa!
+                <strong>Vault Terenkripsi E2EE:</strong> Master Passphrase ini mengenkripsi seluruh data topologi &amp; kunci node dengan <strong>AES-256-GCM di browser Anda</strong>. Passphrase ini <strong>TIDAK PERNAH dikirim ke VPS</strong>.
               </span>
             </div>
 
@@ -268,14 +338,14 @@ export function SetupWizard() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div className={`grid grid-cols-1 ${architectureMode === 'vps_hub' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3 pt-1`}>
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1">IP Publik / Domain VPS</label>
                 <input
                   type="text"
                   value={vpsPublicHost}
                   onChange={(e) => setVpsPublicHost(e.target.value)}
-                  placeholder="203.0.113.10 atau relay.domain.id"
+                  placeholder="203.0.113.10"
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
                 />
               </div>
@@ -289,6 +359,19 @@ export function SetupWizard() {
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
                 />
               </div>
+              {architectureMode === 'vps_hub' && (
+                <div>
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">Port UDP VPS Hub</label>
+                  <input
+                    type="number"
+                    min={status?.security?.relayPortMin ?? 1024}
+                    max={status?.security?.relayPortMax ?? 65535}
+                    value={hubListenPort}
+                    onChange={(e) => setHubListenPort(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="flex gap-2 pt-1">

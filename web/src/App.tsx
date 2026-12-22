@@ -105,10 +105,17 @@ function MainApp() {
           />
         )}
         {activeTab === 'groups' && (
-          <GroupsPage onSyncHub={(hub) => openExport(hub, 'mikrotik_sync')} />
+          <GroupsPage
+            onSyncHub={(hub) => openExport(hub, 'mikrotik_sync')}
+            onPushHub={(hub) => openExport(hub, 'mikrotik_push')}
+          />
         )}
         {activeTab === 'nodes' && (
-          <NodesPage onExportNode={(n) => openExport(n)} onOpenMonitoring={openMonitoring} />
+          <NodesPage
+            onExportNode={(n) => openExport(n)}
+            onPushMikroTik={(n) => openExport(n, 'mikrotik_push')}
+            onOpenMonitoring={openMonitoring}
+          />
         )}
         {activeTab === 'tunnels' && <TunnelsPage />}
         {activeTab === 'settings' && <SettingsPage />}

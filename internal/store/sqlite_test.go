@@ -208,3 +208,53 @@ func TestHealthBucketsRollupAndOutages(t *testing.T) {
 		t.Fatalf("expected cascade delete of health data, got buckets=%d outages=%d", len(aggAfter), len(outAfter))
 	}
 }
+
+func TestArchitectureModeAndVPSHubStatePersistence(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	// Default mode must be zero_knowledge
+	mode, err := s.GetArchitectureMode()
+	if err != nil || mode != "zero_knowledge" {
+		t.Fatalf("expected default zero_knowledge, got %q err=%v", mode, err)
+	}
+	if _, err := s.GetVPSHubState(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for initial hub state, got %v", err)
+	}
+
+	if err := s.SetArchitectureMode("vps_hub"); err != nil {
+		t.Fatalf("SetArchitectureMode failed: %v", err)
+	}
+	mode, _ = s.GetArchitectureMode()
+	if mode != "vps_hub" {
+		t.Fatalf("expected vps_hub, got %q", mode)
+	}
+
+	if err := s.SaveVPSHubState(VPSHubState{
+		Enabled:       true,
+		ListenPort:    40000,
+		HubIP:         "10.100.0.254",
+		VPNCidr:       "10.100.0.0/24",
+		PrivateKeyEnc: "enc:v1:secret",
+		PublicKey:     "PUBKEY_TEST",
+		ConfigJSON:    `{"enforceAcl":true,"peers":[],"aclRules":[]}`,
+	}); err != nil {
+		t.Fatalf("SaveVPSHubState failed: %v", err)
+	}
+
+	got, err := s.GetVPSHubState()
+	if err != nil || !got.Enabled || got.ListenPort != 40000 || got.PublicKey != "PUBKEY_TEST" {
+		t.Fatalf("unexpected hub state: %+v err=%v", got, err)
+	}
+
+	// Clearing hub state must remove all keys
+	if err := s.ClearVPSHubState(); err != nil {
+		t.Fatalf("ClearVPSHubState failed: %v", err)
+	}
+	if _, err := s.GetVPSHubState(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after ClearVPSHubState, got %v", err)
+	}
+}

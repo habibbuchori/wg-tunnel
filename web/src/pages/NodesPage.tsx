@@ -6,6 +6,7 @@ import {
   KeyRound,
   Plus,
   Search,
+  Send,
   Server,
   Terminal,
   Trash2,
@@ -24,11 +25,12 @@ import type { NodeItem, NodeRole, TunnelItem } from '../types/vault';
 
 interface NodesPageProps {
   onExportNode: (node: NodeItem) => void;
+  onPushMikroTik?: (node: NodeItem) => void;
   onOpenMonitoring?: (nodeId: string) => void;
 }
 
-export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
-  const { vault, relays, saveVault, refreshRelays } = useApp();
+export function NodesPage({ onExportNode, onPushMikroTik, onOpenMonitoring }: NodesPageProps) {
+  const { vault, relays, architectureMode, hubStatus, saveVault, refreshRelays } = useApp();
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | NodeRole>('all');
   const [modalOpen, setModalOpen] = useState(false);
@@ -71,15 +73,27 @@ export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
       return;
     }
 
-    const createdRelay = await apiClient.createRelay({ enabled: true });
+    let relayId: string = crypto.randomUUID();
+    let portA = vault.settings.hub?.listenPort || hubStatus?.hub.listenPort || 40000;
+    let portB = portA;
+    let allocatedRelayOnVPS = false;
+
+    if (architectureMode === 'zero_knowledge') {
+      const createdRelay = await apiClient.createRelay({ enabled: true });
+      relayId = createdRelay.id;
+      portA = createdRelay.portA;
+      portB = createdRelay.portB;
+      allocatedRelayOnVPS = true;
+    }
+
     const newTunnel: TunnelItem = {
       id: crypto.randomUUID(),
-      relayId: createdRelay.id,
+      relayId,
       groupId: autoConnect.groupId,
       nodeAId: autoConnect.hubId,
       nodeBId: node.id,
-      portA: createdRelay.portA,
-      portB: createdRelay.portB,
+      portA,
+      portB,
       presharedKey: generatePresharedKey(),
       allowALanToB: autoConnect.allowHubLan,
       allowBLanToA: autoConnect.allowNodeLan,
@@ -100,10 +114,14 @@ export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
         draft.tunnels.push(newTunnel);
         return draft;
       });
-      await refreshRelays();
+      if (allocatedRelayOnVPS) {
+        await refreshRelays();
+      }
       setQuickTunnelConfig(newTunnel);
     } catch (err) {
-      await apiClient.deleteRelay(createdRelay.id).catch(() => {});
+      if (allocatedRelayOnVPS) {
+        await apiClient.deleteRelay(relayId).catch(() => {});
+      }
       throw err;
     }
   };
@@ -247,7 +265,7 @@ export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
                   const attachedTunnels = vault.tunnels.filter(
                     (t) => t.nodeAId === node.id || t.nodeBId === node.id,
                   );
-                  const conn = evaluateNodeStatus(node, vault, relays);
+                  const conn = evaluateNodeStatus(node, vault, relays, hubStatus);
                   const st = statusTextStyle(conn.state);
                   return (
                     <tr key={node.id} className="hover:bg-zinc-800/25 transition-colors">
@@ -324,6 +342,17 @@ export function NodesPage({ onExportNode, onOpenMonitoring }: NodesPageProps) {
                             >
                               <Activity className="w-3.5 h-3.5 text-emerald-400" />
                               Cek
+                            </button>
+                          )}
+                          {node.platform === 'mikrotik_v7' && onPushMikroTik && (
+                            <button
+                              type="button"
+                              onClick={() => onPushMikroTik(node)}
+                              title="Push konfigurasi langsung ke MikroTik REST API (via Local UI)"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+                            >
+                              <Send className="w-3.5 h-3.5" />
+                              Push
                             </button>
                           )}
                           <button

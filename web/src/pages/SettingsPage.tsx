@@ -1,30 +1,43 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
   KeyRound,
   Lock,
   RefreshCw,
+  Server,
   ShieldCheck,
   Terminal,
   Upload,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useApp } from '../context/AppContext';
 import { isValidIPv4CIDR } from '../generators/networkUtils';
-import type { AuditLogEntry, EncryptedVaultPayload } from '../types/vault';
+import type { ArchitectureMode, AuditLogEntry, EncryptedVaultPayload } from '../types/vault';
 
 export function SettingsPage() {
   const {
     vault,
     status,
     runtime,
+    architectureMode,
+    hubStatus,
+    portRange,
     saveVault,
     changeMasterPassphrase,
     exportEncryptedBackup,
     importEncryptedBackup,
+    switchArchitectureMode,
   } = useApp();
+
+  const [pendingMode, setPendingMode] = useState<ArchitectureMode | null>(null);
+  const [modeHubPort, setModeHubPort] = useState<number>(portRange.min || 40000);
+  const [modeSwitching, setModeSwitching] = useState(false);
+  const [modeMsg, setModeMsg] = useState<string | null>(null);
+  const [modeErr, setModeErr] = useState<string | null>(null);
 
   const [vpsPublicHost, setVpsPublicHost] = useState(vault?.settings.vpsPublicHost ?? '');
   const [vpnCidr, setVpnCidr] = useState(vault?.settings.vpnCidr ?? '10.100.0.0/24');
@@ -195,6 +208,27 @@ export function SettingsPage() {
     }
   };
 
+  const handleConfirmSwitchMode = async () => {
+    if (!pendingMode) return;
+    setModeSwitching(true);
+    setModeErr(null);
+    setModeMsg(null);
+    try {
+      await switchArchitectureMode(pendingMode, pendingMode === 'vps_hub' ? modeHubPort : undefined);
+      setModeMsg(
+        pendingMode === 'vps_hub'
+          ? `Mode berhasil diubah ke VPS Hub WireGuard (UDP:${modeHubPort}). Export ulang config 1-peer pada MikroTik Pusat & Client.`
+          : 'Mode berhasil dikembalikan ke Zero-Knowledge Blind UDP Relay (seluruh kunci VPS Hub telah dihapus).',
+      );
+      setPendingMode(null);
+      void loadAudit();
+    } catch (err) {
+      setModeErr(err instanceof Error ? err.message : 'Gagal mengubah mode arsitektur.');
+    } finally {
+      setModeSwitching(false);
+    }
+  };
+
   const inputCls =
     'w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-zinc-600';
 
@@ -203,8 +237,129 @@ export function SettingsPage() {
       <div>
         <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Pengaturan & Keamanan</h2>
         <p className="text-sm text-zinc-400 mt-0.5">
-          Kelola endpoint VPS, backup terenkripsi, rotasi kredensial, dan mode Local Offline UI.
+          Kelola mode arsitektur, endpoint VPS, backup terenkripsi, rotasi kredensial, dan mode Local Offline UI.
         </p>
+      </div>
+
+      {/* Architecture Mode Card (Zero-Knowledge vs VPS Hub) */}
+      <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {architectureMode === 'vps_hub' ? (
+              <Server className="w-4 h-4 text-sky-400" />
+            ) : (
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            )}
+            <h3 className="text-sm font-medium text-zinc-100">
+              Mode Arsitektur VPN:{' '}
+              <span className={architectureMode === 'vps_hub' ? 'text-sky-400' : 'text-emerald-400'}>
+                {architectureMode === 'vps_hub' ? 'VPS Hub WireGuard' : 'Zero-Knowledge Blind UDP Relay'}
+              </span>
+            </h3>
+          </div>
+          <span className="text-[11px] font-mono text-zinc-500">
+            {architectureMode === 'vps_hub'
+              ? `1 Peer di Pusat · UDP :${hubStatus?.hub.listenPort ?? vault.settings.hub?.listenPort ?? 40000}`
+              : '0 WireGuard Keys di VPS · E2EE Penuh'}
+          </span>
+        </div>
+
+        {modeErr && (
+          <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{modeErr}</p>
+        )}
+        {modeMsg && (
+          <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">{modeMsg}</p>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div
+            className={`p-4 rounded-xl border space-y-2 ${
+              architectureMode === 'zero_knowledge'
+                ? 'bg-emerald-500/10 border-emerald-500/40'
+                : 'bg-zinc-950/70 border-zinc-800'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-100">Zero-Knowledge Blind Relay</span>
+              {architectureMode === 'zero_knowledge' && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                  AKTIF
+                </span>
+              )}
+            </div>
+            <p className="text-zinc-400 leading-relaxed">
+              VPS tidak memegang kunci WireGuard sama sekali. Setiap user/cabang terenkripsi E2EE langsung ke Pusat, dengan <strong>1-Klik Auto-Push ke MikroTik via Local UI</strong>.
+            </p>
+            {architectureMode !== 'zero_knowledge' && (
+              <button
+                type="button"
+                onClick={() => setPendingMode('zero_knowledge')}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700 cursor-pointer"
+              >
+                Pindah ke Zero-Knowledge
+              </button>
+            )}
+          </div>
+
+          <div
+            className={`p-4 rounded-xl border space-y-2 ${
+              architectureMode === 'vps_hub'
+                ? 'bg-sky-500/10 border-sky-500/40'
+                : 'bg-zinc-950/70 border-zinc-800'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-zinc-100">VPS Hub WireGuard (Userspace)</span>
+              {architectureMode === 'vps_hub' && (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 font-semibold">
+                  AKTIF
+                </span>
+              )}
+            </div>
+            <p className="text-zinc-400 leading-relaxed">
+              MikroTik Pusat cukup <strong>1 peer ke VPS</strong>. Tambah/hapus user &amp; atur ACL Grup otomatis di VPS tanpa sentuh MikroTik Pusat lagi (tanpa root/CAP_NET_ADMIN).
+            </p>
+            {architectureMode === 'vps_hub' && hubStatus?.hub ? (
+              <div className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 font-mono text-[11px] text-zinc-300 space-y-1">
+                <div>Hub IP: <span className="text-sky-300">{hubStatus.hub.hubIp}</span> · Port UDP: <span className="text-sky-300">{hubStatus.hub.listenPort}</span></div>
+                <div className="truncate">PubKey: <span className="text-emerald-300">{hubStatus.hub.publicKey}</span></div>
+                <div className="text-zinc-500">
+                  Status: {hubStatus.hub.running ? 'RUNNING' : 'STOPPED'} · {hubStatus.hub.peerCount} peers · Fwd {hubStatus.hub.forwardedPackets} pkt · ACL Drop {hubStatus.hub.aclDroppedPackets} pkt
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <label className="text-[11px] text-zinc-400 flex items-center gap-1.5">
+                  Port UDP:
+                  <input
+                    type="number"
+                    min={portRange.min}
+                    max={portRange.max}
+                    value={modeHubPort}
+                    onChange={(e) => setModeHubPort(Number(e.target.value))}
+                    className="w-24 px-2 py-1 rounded bg-zinc-900 border border-zinc-700 font-mono text-zinc-100"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setPendingMode('vps_hub')}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+                >
+                  Aktifkan VPS Hub
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {architectureMode === 'vps_hub' && (
+          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              Pada mode <strong>VPS Hub</strong>, VPS mendekripsi &amp; meneruskan paket antar peer di dalam RAM container. Jika ingin kembali ke perlindungan 0-key penuh terhadap kompromi VPS, klik <strong>Pindah ke Zero-Knowledge</strong>.
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Security Posture & Local Offline UI */}
@@ -525,6 +680,25 @@ export function SettingsPage() {
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingMode)}
+        title={
+          pendingMode === 'vps_hub'
+            ? 'Aktifkan Mode VPS Hub WireGuard?'
+            : 'Kembali ke Mode Zero-Knowledge Blind Relay?'
+        }
+        message={
+          pendingMode === 'vps_hub'
+            ? `Blind UDP Relay akan dihentikan dan diganti dengan 1 interface WireGuard Hub userspace pada UDP:${modeHubPort}. MikroTik Pusat dan Client perlu export ulang config 1-peer ke VPS Hub. Catatan: VPS akan menyimpan kunci Hub untuk meneruskan paket.`
+            : 'VPS Hub WireGuard akan dihentikan, seluruh kunci Hub pada VPS akan dihapus permanen (0 WG Keys di VPS), dan Blind UDP Relay akan diaktifkan kembali.'
+        }
+        confirmLabel={pendingMode === 'vps_hub' ? 'Aktifkan VPS Hub' : 'Pindah ke Zero-Knowledge'}
+        danger={pendingMode === 'vps_hub'}
+        loading={modeSwitching}
+        onCancel={() => setPendingMode(null)}
+        onConfirm={() => void handleConfirmSwitchMode()}
+      />
     </div>
   );
 }

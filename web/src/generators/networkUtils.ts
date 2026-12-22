@@ -1,5 +1,9 @@
 import type {
   AccessGroup,
+  ArchitectureMode,
+  HubACLRule,
+  HubPeerConfig,
+  HubSyncPayload,
   NodeItem,
   RelayInfo,
   RelayLiveRate,
@@ -178,10 +182,145 @@ export function resolveTunnelPolicy(
 
 /**
  * Computes all connected peer links, exact WireGuard AllowedIPs, and LAN static routes
- * for a given node, including group policy inheritance and inter-branch routing via Hub.
+ * for a given node.
+ *
+ * - In `zero_knowledge` mode: returns 1 direct E2EE peer link per connected tunnel via Blind UDP Relay.
+ * - In `vps_hub` mode: returns 1 single peer link pointing to the VPS WireGuard Hub so
+ *   MikroTik Pusat only ever needs 1 peer regardless of how many users are added.
  */
-export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLinkView[] {
+export function computeNodePeerLinks(
+  node: NodeItem,
+  vault: VaultData,
+  mode: ArchitectureMode = 'zero_knowledge',
+): PeerLinkView[] {
   const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
+
+  if (mode === 'vps_hub') {
+    const hubMeta = vault.settings.hub;
+    const hubPort = hubMeta?.listenPort || 40000;
+    const hubIp = hubMeta?.hubIp || '10.100.0.254';
+    const hubPubKey = hubMeta?.publicKey || '<VPS_HUB_PUBLIC_KEY>';
+
+    const syntheticHubNode: NodeItem = {
+      id: '__vps_hub__',
+      name: 'VPS-Hub',
+      role: 'hub',
+      platform: 'linux_server',
+      tunnelIp: hubIp,
+      lanSubnets: [],
+      listenPort: hubPort,
+      publicKey: hubPubKey,
+      storePrivateKey: false,
+      notes: 'VPS Userspace WireGuard Hub',
+      createdAt: '',
+    };
+
+    const allowed: string[] = [];
+    const lanRoutes: string[] = [];
+
+    if (node.role === 'hub') {
+      // Gateway/Pusat only ever needs 1 peer to VPS Hub covering the whole VPN CIDR + branch LANs!
+      if (isValidIPv4CIDR(vault.settings.vpnCidr)) {
+        allowed.push(vault.settings.vpnCidr);
+      } else {
+        allowed.push(`${hubIp}/32`);
+      }
+      for (const tun of vault.tunnels) {
+        if (!tun.enabled || tun.nodeAId !== node.id) continue;
+        const nodeB = nodeMap.get(tun.nodeBId);
+        if (!nodeB) continue;
+        const pol = resolveTunnelPolicy(tun, vault, node, nodeB);
+        for (const cidr of pol.allowedMemberLanForA) {
+          allowed.push(cidr);
+          lanRoutes.push(cidr);
+        }
+      }
+    } else {
+      // Branch / End-User connects with 1 peer to VPS Hub carrying allowed Hub targets & inter-member routes
+      allowed.push(`${hubIp}/32`);
+      const attached = vault.tunnels.filter(
+        (t) => t.enabled && (t.nodeAId === node.id || t.nodeBId === node.id),
+      );
+      for (const tun of attached) {
+        const isA = tun.nodeAId === node.id;
+        const nodeA = nodeMap.get(tun.nodeAId);
+        const nodeB = nodeMap.get(tun.nodeBId);
+        const remote = isA ? nodeB : nodeA;
+        if (!remote) continue;
+        const pol = resolveTunnelPolicy(tun, vault, nodeA, nodeB);
+        allowed.push(`${remote.tunnelIp}/32`);
+
+        if (!isA) {
+          for (const cidr of pol.allowedHubTargetsForB) {
+            allowed.push(cidr);
+            lanRoutes.push(cidr);
+          }
+          if (pol.allowInterMember && nodeA) {
+            if (isValidIPv4CIDR(vault.settings.vpnCidr)) {
+              allowed.push(vault.settings.vpnCidr);
+            }
+            for (const otherTun of vault.tunnels) {
+              if (!otherTun.enabled || otherTun.id === tun.id || otherTun.nodeAId !== nodeA.id) continue;
+              if (pol.group && otherTun.groupId !== pol.group.id) continue;
+              const otherSpoke = nodeMap.get(otherTun.nodeBId);
+              if (!otherSpoke || otherSpoke.id === node.id) continue;
+              const otherPol = resolveTunnelPolicy(otherTun, vault, nodeA, otherSpoke);
+              if (otherPol.allowInterMember && otherPol.allowedMemberLanForA.length > 0) {
+                for (const cidr of otherPol.allowedMemberLanForA) {
+                  allowed.push(cidr);
+                  lanRoutes.push(cidr);
+                }
+              }
+            }
+          }
+        } else {
+          for (const cidr of pol.allowedMemberLanForA) {
+            allowed.push(cidr);
+            lanRoutes.push(cidr);
+          }
+        }
+      }
+    }
+
+    const syntheticTunnel: TunnelItem = {
+      id: `__hub_link_${node.id}`,
+      relayId: '',
+      nodeAId: node.id,
+      nodeBId: syntheticHubNode.id,
+      portA: hubPort,
+      portB: hubPort,
+      presharedKey: '',
+      allowALanToB: true,
+      allowBLanToA: true,
+      allowSpokeRoutingViaA: false,
+      customAllowedAtoB: [],
+      customAllowedBtoA: [],
+      keepalive: vault.settings.defaultKeepalive || 25,
+      enabled: true,
+      description: 'VPS WireGuard Hub',
+      createdAt: '',
+    };
+
+    return [
+      {
+        tunnel: syntheticTunnel,
+        localSide: 'B',
+        remoteNode: syntheticHubNode,
+        localVpsPort: hubPort,
+        remoteVpsPort: hubPort,
+        allowedIps: dedupeCidrs(allowed),
+        remoteLanRoutes: dedupeCidrs(lanRoutes),
+        policy: {
+          allowedHubTargetsForB: dedupeCidrs(lanRoutes),
+          allowedMemberLanForA: [],
+          allowInterMember: false,
+          enforceFirewallAcl: false,
+          enableNatToLan: node.role === 'hub',
+        },
+      },
+    ];
+  }
+
   const links: PeerLinkView[] = [];
 
   for (const tunnel of vault.tunnels) {
@@ -249,6 +388,96 @@ export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLink
   }
 
   return links;
+}
+
+/**
+ * Compiles Vault nodes, Access Groups, and tunnels into a VPS Hub sync payload
+ * (peers + cryptokey routing AllowedIPs + stateful L3 ACL rules).
+ */
+export function buildVpsHubSyncPayload(vault: VaultData): HubSyncPayload {
+  const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
+  const groups = vault.groups ?? [];
+
+  // 1. Compile WireGuard peers for the VPS Hub
+  const peers: HubPeerConfig[] = vault.nodes.map((node) => {
+    const allowed: string[] = [`${node.tunnelIp}/32`];
+    if (node.role !== 'client') {
+      allowed.push(...node.lanSubnets);
+    }
+    if (node.role === 'hub') {
+      // Also advertise any explicit target IPs configured in AccessGroups / tunnels for this Hub
+      for (const grp of groups) {
+        if (grp.hubNodeId === node.id && grp.hubAccessMode === 'specific_targets') {
+          allowed.push(...grp.allowedHubTargets);
+        }
+      }
+      for (const tun of vault.tunnels) {
+        if (tun.enabled && tun.nodeAId === node.id) {
+          allowed.push(...tun.customAllowedBtoA);
+        }
+      }
+    }
+    return {
+      nodeId: node.id,
+      name: node.name,
+      publicKey: node.publicKey,
+      allowedIps: dedupeCidrs(allowed),
+      keepaliveSec: vault.settings.defaultKeepalive || 25,
+    };
+  });
+
+  // 2. Compile L3 ACL rules from all enabled tunnels & Access Groups
+  const aclRules: HubACLRule[] = [];
+  let anyStrictAcl = false;
+
+  for (const tun of vault.tunnels) {
+    if (!tun.enabled) continue;
+    const nodeA = nodeMap.get(tun.nodeAId);
+    const nodeB = nodeMap.get(tun.nodeBId);
+    if (!nodeA || !nodeB) continue;
+
+    const pol = resolveTunnelPolicy(tun, vault, nodeA, nodeB);
+    if (pol.enforceFirewallAcl) {
+      anyStrictAcl = true;
+    }
+
+    const srcB = dedupeCidrs([`${nodeB.tunnelIp}/32`, ...pol.allowedMemberLanForA]);
+    const dstA = dedupeCidrs([`${nodeA.tunnelIp}/32`, ...pol.allowedHubTargetsForB]);
+    if (srcB.length > 0 && dstA.length > 0) {
+      aclRules.push({ srcCidrs: srcB, dstCidrs: dstA });
+    }
+
+    // Allow Hub/Pusat (and Hub LAN) to initiate connections to Side B (tunnel IP + allowed branch LAN)
+    const srcA = dedupeCidrs([`${nodeA.tunnelIp}/32`, ...nodeA.lanSubnets]);
+    if (srcA.length > 0 && srcB.length > 0) {
+      aclRules.push({ srcCidrs: srcA, dstCidrs: srcB });
+    }
+
+    // Inter-member routing within same Hub / same group
+    if (pol.allowInterMember) {
+      for (const other of vault.tunnels) {
+        if (!other.enabled || other.id === tun.id || other.nodeAId !== nodeA.id) continue;
+        if (pol.group && other.groupId !== pol.group.id) continue;
+        const otherB = nodeMap.get(other.nodeBId);
+        if (!otherB) continue;
+        const otherPol = resolveTunnelPolicy(other, vault, nodeA, otherB);
+        if (!otherPol.allowInterMember) continue;
+        const dstOther = dedupeCidrs([`${otherB.tunnelIp}/32`, ...otherPol.allowedMemberLanForA]);
+        if (srcB.length > 0 && dstOther.length > 0) {
+          aclRules.push({ srcCidrs: srcB, dstCidrs: dstOther });
+        }
+      }
+    }
+  }
+
+  return {
+    vpnCidr: vault.settings.vpnCidr,
+    hubIp: vault.settings.hub?.hubIp,
+    listenPort: vault.settings.hub?.listenPort,
+    enforceAcl: anyStrictAcl,
+    peers,
+    aclRules,
+  };
 }
 
 export interface AllowedIpConflict {

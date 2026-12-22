@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Copy, Download, QrCode, ShieldCheck, Terminal, X } from 'lucide-react';
 import QRCode from 'qrcode';
+import { useApp } from '../context/AppContext';
 import {
   generateMikroTikFullScript,
   generateMikroTikIncrementalPeerScript,
@@ -33,41 +34,54 @@ function SideConfigCard({
   vault,
   defaultIncremental,
 }: SidePanelProps) {
-  const [mkMode, setMkMode] = useState<'inc' | 'full'>(defaultIncremental ? 'inc' : 'full');
-  const [ifaceName, setIfaceName] = useState(node.role === 'hub' ? 'wg-pusat' : 'wg-cabang');
+  const { architectureMode } = useApp();
+  const [mkMode, setMkMode] = useState<'inc' | 'full'>(
+    architectureMode === 'vps_hub' ? 'full' : defaultIncremental ? 'inc' : 'full',
+  );
+  const [ifaceName, setIfaceName] = useState(
+    node.mikrotikApi?.interfaceName || (node.role === 'hub' ? 'wg-pusat' : 'wg-cabang'),
+  );
   const [includeFirewall, setIncludeFirewall] = useState(true);
   const [copied, setCopied] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    setMkMode(defaultIncremental ? 'inc' : 'full');
-    setIfaceName(node.role === 'hub' ? 'wg-pusat' : 'wg-cabang');
+    setMkMode(architectureMode === 'vps_hub' ? 'full' : defaultIncremental ? 'inc' : 'full');
+    setIfaceName(node.mikrotikApi?.interfaceName || (node.role === 'hub' ? 'wg-pusat' : 'wg-cabang'));
     setCopied(false);
-  }, [node.id, node.role, tunnel.id, defaultIncremental]);
+  }, [node.id, node.role, node.mikrotikApi?.interfaceName, tunnel.id, defaultIncremental, architectureMode]);
 
-  const links = useMemo(() => computeNodePeerLinks(node, vault), [node, vault]);
+  const links = useMemo(
+    () => computeNodePeerLinks(node, vault, architectureMode),
+    [node, vault, architectureMode],
+  );
   const conflicts = useMemo(() => detectAllowedIpConflicts(links), [links]);
 
   const content = useMemo(() => {
     if (node.platform === 'wg_client') {
-      return generateWireGuardClientConf(node, vault);
+      return generateWireGuardClientConf(node, vault, architectureMode);
     }
     if (node.platform === 'linux_server') {
-      return generateLinuxServerConf(node, vault, { enableForwarding: node.role === 'hub' });
+      return generateLinuxServerConf(node, vault, {
+        enableForwarding: node.role === 'hub',
+        mode: architectureMode,
+      });
     }
-    if (mkMode === 'inc') {
+    if (mkMode === 'inc' && architectureMode === 'zero_knowledge') {
       return generateMikroTikIncrementalPeerScript(node, tunnel, vault, {
         interfaceName: ifaceName,
         includeFirewall,
         idempotent: true,
+        mode: architectureMode,
       });
     }
     return generateMikroTikFullScript(node, vault, {
       interfaceName: ifaceName,
       includeFirewall,
       idempotent: true,
+      mode: architectureMode,
     });
-  }, [node, tunnel, vault, mkMode, ifaceName, includeFirewall]);
+  }, [node, tunnel, vault, mkMode, ifaceName, includeFirewall, architectureMode]);
 
   useEffect(() => {
     if (node.platform !== 'wg_client' || !content) {

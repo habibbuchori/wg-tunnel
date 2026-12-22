@@ -30,7 +30,7 @@ const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ c
 ];
 
 export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
-  const { status, runtime, vaultMeta, savingVault, lockVault, logout } = useApp();
+  const { status, runtime, architectureMode, vaultMeta, savingVault, lockVault, logout } = useApp();
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
@@ -149,7 +149,11 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
       {/* Subtle Quiet Footer */}
       <footer className="border-t border-zinc-900 mt-auto">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
-          <span>Zero-Knowledge Blind UDP Relay · 0 WireGuard Keys di VPS</span>
+          <span>
+            {architectureMode === 'vps_hub'
+              ? 'VPS Hub WireGuard (Userspace) · 1 Peer di Pusat · Vault E2EE'
+              : 'Zero-Knowledge Blind UDP Relay · 0 WireGuard Keys di VPS'}
+          </span>
           <div className="flex items-center gap-3 font-mono">
             <span>{runtime.mode === 'local-ui' ? 'Local Offline UI' : 'VPS HTTPS TLS 1.3'}</span>
             <span>·</span>

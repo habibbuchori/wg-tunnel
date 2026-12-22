@@ -12,6 +12,7 @@ import (
 
 	"wg-panel/internal/config"
 	"wg-panel/internal/crypto"
+	"wg-panel/internal/hub"
 	"wg-panel/internal/relay"
 	"wg-panel/internal/store"
 )
@@ -303,5 +304,98 @@ func TestFullSetupAuthVaultRelayLifecycle(t *testing.T) {
 	}, nil)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when reusing consumed recovery code, got %d", rr.Code)
+	}
+}
+
+func TestVPSHubModeSetupSyncAndSwitchBackToZeroKnowledge(t *testing.T) {
+	srv, st, _ := newTestServer(t, nil)
+	hubEng := hub.NewEngine()
+	t.Cleanup(func() { hubEng.Stop() })
+	srv.SetHubEngine(hubEng)
+
+	remote := "203.0.113.20:44444"
+
+	rr := doReq(srv, http.MethodPost, "/api/setup/init", remote, map[string]string{"username": "admin"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("setup/init failed: %d", rr.Code)
+	}
+	var initResp struct {
+		SetupToken string `json:"setupToken"`
+		TOTPSecret string `json:"totpSecret"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &initResp)
+	code, _ := crypto.GenerateTOTPCode(initResp.TOTPSecret, time.Now())
+
+	// Complete setup directly in vps_hub mode
+	rr = doReq(srv, http.MethodPost, "/api/setup/complete", remote, map[string]any{
+		"setupToken":       initResp.SetupToken,
+		"username":         "admin",
+		"password":         "StrongAdminPass!2026",
+		"totpCode":         code,
+		"architectureMode": "vps_hub",
+		"hubListenPort":    52050,
+		"vpnCidr":          "10.100.0.0/24",
+		"initialVault": map[string]any{
+			"ciphertext": "ZW5jcnlwdGVk",
+			"iv":         "MTIzNDU2Nzg5MDEy",
+			"salt":       "c2FsdA==",
+			"iterations": 600000,
+		},
+	}, nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup/complete vps_hub failed: %d %s", rr.Code, rr.Body.String())
+	}
+	cookies := rr.Result().Cookies()
+
+	var setupOut struct {
+		ArchitectureMode string `json:"architectureMode"`
+		Hub              struct {
+			PublicKey  string `json:"publicKey"`
+			ListenPort int    `json:"listenPort"`
+			HubIP      string `json:"hubIp"`
+		} `json:"hub"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &setupOut)
+	if setupOut.ArchitectureMode != "vps_hub" || setupOut.Hub.PublicKey == "" || setupOut.Hub.ListenPort != 52050 {
+		t.Fatalf("unexpected vps_hub setup response: %+v", setupOut)
+	}
+
+	// Sync 1 peer + ACL to VPS Hub
+	_, peerPub, _ := hub.GenerateKeypair()
+	rr = doReq(srv, http.MethodPut, "/api/hub/sync", remote, map[string]any{
+		"vpnCidr":    "10.100.0.0/24",
+		"enforceAcl": true,
+		"peers": []map[string]any{
+			{"nodeId": "n1", "publicKey": peerPub, "allowedIps": []string{"10.100.0.1/32", "192.168.0.0/23"}},
+		},
+		"aclRules": []map[string]any{
+			{"srcCidrs": []string{"10.100.0.2/32"}, "dstCidrs": []string{"192.168.0.111/32"}},
+		},
+	}, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /api/hub/sync failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var syncOut struct {
+		Hub struct {
+			Running   bool `json:"running"`
+			PeerCount int  `json:"peerCount"`
+		} `json:"hub"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &syncOut)
+	if !syncOut.Hub.Running || syncOut.Hub.PeerCount != 1 {
+		t.Fatalf("unexpected hub sync status: %+v", syncOut)
+	}
+
+	// Switch back to zero_knowledge -> must stop hub, clear hub keys from SQLite, and reject /api/hub/sync with 409
+	rr = doReq(srv, http.MethodPost, "/api/system/mode", remote, map[string]any{"mode": "zero_knowledge"}, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("POST /api/system/mode failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if _, err := st.GetVPSHubState(); err != store.ErrNotFound {
+		t.Fatalf("expected vps_hub_state cleared in zero_knowledge mode, got err=%v", err)
+	}
+	rr = doReq(srv, http.MethodPut, "/api/hub/sync", remote, map[string]any{"peers": []any{}}, cookies)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on /api/hub/sync in zero_knowledge mode, got %d", rr.Code)
 	}
 }

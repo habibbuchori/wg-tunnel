@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"wg-panel/internal/api"
 	"wg-panel/internal/config"
 	"wg-panel/internal/crypto"
+	"wg-panel/internal/hub"
 	"wg-panel/internal/localui"
 	"wg-panel/internal/relay"
 	"wg-panel/internal/store"
@@ -93,30 +95,73 @@ func runServe(args []string) {
 	eng := relay.NewEngine(cfg.RelayBindIP)
 	defer eng.Shutdown()
 
+	hubEng := hub.NewEngine()
+	defer hubEng.Stop()
+
 	mon := relay.NewHealthMonitor(eng, st)
 	defer mon.Stop()
 
-	// Restore enabled opaque relays into the Blind UDP Relay Engine on boot
-	relays, err := st.ListRelays()
-	if err != nil {
-		log.Fatalf("Failed to load relays: %v", err)
-	}
+	archMode, _ := st.GetArchitectureMode()
 	activeCount := 0
-	for _, r := range relays {
-		if !r.Enabled {
-			continue
+	hubListeningPort := 0
+
+	if archMode == "vps_hub" {
+		if hubState, err := st.GetVPSHubState(); err == nil && hubState.Enabled {
+			privKey := hubState.PrivateKeyEnc
+			if len(cfg.ServerKey) == 32 && strings.HasPrefix(privKey, "enc:v1:") {
+				if raw, dErr := crypto.DecryptAtRest(cfg.ServerKey, privKey); dErr == nil {
+					privKey = string(raw)
+				} else {
+					log.Printf("WARNING: failed to decrypt VPS Hub private key: %v", dErr)
+					privKey = ""
+				}
+			}
+			var savedCfg struct {
+				EnforceACL bool             `json:"enforceAcl"`
+				Peers      []hub.PeerConfig `json:"peers"`
+				ACLRules   []hub.ACLRule    `json:"aclRules"`
+			}
+			_ = json.Unmarshal([]byte(hubState.ConfigJSON), &savedCfg)
+			if privKey != "" {
+				if err := hubEng.Start(hub.HubRuntimeConfig{
+					Enabled:    true,
+					ListenPort: hubState.ListenPort,
+					HubIP:      hubState.HubIP,
+					VPNCidr:    hubState.VPNCidr,
+					PrivateKey: privKey,
+					PublicKey:  hubState.PublicKey,
+					EnforceACL: savedCfg.EnforceACL,
+					Peers:      savedCfg.Peers,
+					ACLRules:   savedCfg.ACLRules,
+				}); err != nil {
+					log.Printf("WARNING: failed to start VPS WireGuard Hub on UDP %d: %v", hubState.ListenPort, err)
+				} else {
+					hubListeningPort = hubState.ListenPort
+				}
+			}
 		}
-		if err := eng.StartTunnel(relay.TunnelConfig{
-			ID:      r.ID,
-			PortA:   r.PortA,
-			PortB:   r.PortB,
-			Enabled: r.Enabled,
-			MaxBps:  r.MaxBps,
-		}); err != nil {
-			log.Printf("WARNING: failed to start relay %s (%d<->%d): %v", r.ID, r.PortA, r.PortB, err)
-			continue
+	} else {
+		// Restore enabled opaque relays into the Blind UDP Relay Engine on boot
+		relays, err := st.ListRelays()
+		if err != nil {
+			log.Fatalf("Failed to load relays: %v", err)
 		}
-		activeCount++
+		for _, r := range relays {
+			if !r.Enabled {
+				continue
+			}
+			if err := eng.StartTunnel(relay.TunnelConfig{
+				ID:      r.ID,
+				PortA:   r.PortA,
+				PortB:   r.PortB,
+				Enabled: r.Enabled,
+				MaxBps:  r.MaxBps,
+			}); err != nil {
+				log.Printf("WARNING: failed to start relay %s (%d<->%d): %v", r.ID, r.PortA, r.PortB, err)
+				continue
+			}
+			activeCount++
+		}
 	}
 
 	mon.Start()
@@ -126,6 +171,7 @@ func runServe(args []string) {
 		log.Fatalf("Failed to build API server: %v", err)
 	}
 	apiSrv.SetHealthMonitor(mon)
+	apiSrv.SetHubEngine(hubEng)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -143,13 +189,19 @@ func runServe(args []string) {
 	}
 
 	log.Printf("=================================================================")
-	log.Printf("WG-Panel v%s started (Zero-Knowledge Blind UDP Relay)", appVersion)
+	log.Printf("WG-Panel v%s started (Mode: %s)", appVersion, archMode)
 	log.Printf("HTTPS Listen      : %s", cfg.ListenAddr)
 	log.Printf("TLS SHA-256 Pin   : %s", fingerprint)
-	log.Printf("Relay UDP Range   : %s:%d-%d (active relays: %d)", cfg.RelayBindIP, cfg.RelayPortMin, cfg.RelayPortMax, activeCount)
+	if archMode == "vps_hub" {
+		log.Printf("VPS WireGuard Hub : UDP :%d (userspace wireguard-go)", hubListeningPort)
+	} else {
+		log.Printf("Relay UDP Range   : %s:%d-%d (active relays: %d)", cfg.RelayBindIP, cfg.RelayPortMin, cfg.RelayPortMax, activeCount)
+	}
 	log.Printf("Block Localhost   : %v | IP Allowlist: %d rules | API-Only: %v", cfg.BlockLocalhost, len(cfg.IPAllowlist), cfg.APIOnly)
 	log.Printf("Secret Path Active: %v | mTLS Active: %v", cfg.SecretPath != "", cfg.MTLSCACert != "")
-	log.Printf("Zero-Knowledge    : 0 WireGuard keys stored on VPS")
+	if archMode == "zero_knowledge" {
+		log.Printf("Zero-Knowledge    : 0 WireGuard keys stored on VPS")
+	}
 	log.Printf("=================================================================")
 
 	errCh := make(chan error, 1)
@@ -167,6 +219,7 @@ func runServe(args []string) {
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
 		mon.Stop()
+		hubEng.Stop()
 		eng.Shutdown()
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

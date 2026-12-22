@@ -32,6 +32,14 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
   const [publicKey, setPublicKey] = useState('');
   const [notes, setNotes] = useState('');
 
+  // Optional MikroTik REST API credentials (stored encrypted ONLY inside Vault)
+  const [mkApiOpen, setMkApiOpen] = useState(false);
+  const [mkApiUrl, setMkApiUrl] = useState('');
+  const [mkApiUser, setMkApiUser] = useState('admin');
+  const [mkApiPass, setMkApiPass] = useState('');
+  const [mkApiIface, setMkApiIface] = useState('');
+  const [mkApiInsecure, setMkApiInsecure] = useState(true);
+
   const hubs = vault.nodes.filter((n) => n.role === 'hub');
   const groups = vault.groups ?? [];
 
@@ -59,6 +67,12 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       setPrivateKey(editingNode.privateKey || '');
       setPublicKey(editingNode.publicKey);
       setNotes(editingNode.notes || '');
+      setMkApiUrl(editingNode.mikrotikApi?.url || '');
+      setMkApiUser(editingNode.mikrotikApi?.username || 'admin');
+      setMkApiPass(editingNode.mikrotikApi?.password || '');
+      setMkApiIface(editingNode.mikrotikApi?.interfaceName || '');
+      setMkApiInsecure(editingNode.mikrotikApi?.insecureTls ?? true);
+      setMkApiOpen(Boolean(editingNode.mikrotikApi?.url));
       setAutoConnectEnabled(false);
     } else {
       const kp = generateWireGuardKeypair();
@@ -75,6 +89,12 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       setPrivateKey(kp.privateKey);
       setPublicKey(kp.publicKey);
       setNotes('');
+      setMkApiUrl('');
+      setMkApiUser('admin');
+      setMkApiPass('');
+      setMkApiIface('');
+      setMkApiInsecure(true);
+      setMkApiOpen(false);
       setAutoConnectEnabled(Boolean(firstHub));
       setSelectedGroupId(firstGroup?.id ?? '');
       setSelectedHubId(firstGroup?.hubNodeId ?? firstHub?.id ?? '');
@@ -165,6 +185,16 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       publicKey: publicKey.trim(),
       privateKey: storePrivateKey ? privateKey.trim() : undefined,
       storePrivateKey,
+      mikrotikApi:
+        platform === 'mikrotik_v7' && mkApiUrl.trim()
+          ? {
+              url: mkApiUrl.trim(),
+              username: mkApiUser.trim() || 'admin',
+              password: mkApiPass || undefined,
+              interfaceName: mkApiIface.trim() || undefined,
+              insecureTls: mkApiInsecure,
+            }
+          : undefined,
       notes: notes.trim(),
       createdAt: editingNode?.createdAt ?? new Date().toISOString(),
     };
@@ -496,6 +526,76 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               />
             </div>
           </div>
+
+          {platform === 'mikrotik_v7' && (
+            <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+              <button
+                type="button"
+                onClick={() => setMkApiOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                <span>Koneksi MikroTik REST API (Opsional — untuk 1-Klik Auto-Push via Local UI)</span>
+                <span className="text-[11px] text-zinc-500">{mkApiOpen ? 'Sembunyikan' : 'Atur'}</span>
+              </button>
+              {mkApiOpen && (
+                <div className="space-y-2.5 pt-2 border-t border-zinc-800/80 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-zinc-500 mb-1">URL / IP MikroTik</label>
+                      <input
+                        type="text"
+                        value={mkApiUrl}
+                        onChange={(e) => setMkApiUrl(e.target.value)}
+                        placeholder="http://192.168.0.1 atau https://10.100.0.1"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 font-mono text-zinc-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-500 mb-1">Interface WG (opsional)</label>
+                      <input
+                        type="text"
+                        value={mkApiIface}
+                        onChange={(e) => setMkApiIface(e.target.value)}
+                        placeholder={role === 'hub' ? 'wg-pusat' : 'wg-cabang'}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 font-mono text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] text-zinc-500 mb-1">Username RouterOS</label>
+                      <input
+                        type="text"
+                        value={mkApiUser}
+                        onChange={(e) => setMkApiUser(e.target.value)}
+                        placeholder="admin"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-500 mb-1">Password RouterOS (terenkripsi E2EE)</label>
+                      <input
+                        type="password"
+                        value={mkApiPass}
+                        onChange={(e) => setMkApiPass(e.target.value)}
+                        placeholder="Opsional — bisa diisi saat push"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mkApiInsecure}
+                      onChange={(e) => setMkApiInsecure(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    Izinkan sertifikat SSL self-signed (www-ssl)
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-1">Catatan (Opsional)</label>

@@ -1,22 +1,29 @@
-import type { NodeItem, VaultData } from '../types/vault';
+import type { ArchitectureMode, NodeItem, VaultData } from '../types/vault';
 import { computeNodePeerLinks, parsePrefixLength } from './networkUtils';
 
 export interface LinuxServerOptions {
   enableForwarding?: boolean;
   outInterface?: string;
+  mode?: ArchitectureMode;
 }
 
-export function generateWireGuardClientConf(node: NodeItem, vault: VaultData): string {
+export function generateWireGuardClientConf(
+  node: NodeItem,
+  vault: VaultData,
+  mode: ArchitectureMode = 'zero_knowledge',
+): string {
   const vpsHost = vault.settings.vpsPublicHost.trim() || '<VPS_PUBLIC_IP>';
   const prefix = node.role === 'client' ? 32 : parsePrefixLength(vault.settings.vpnCidr, 24);
   const privKey = node.storePrivateKey && node.privateKey
     ? node.privateKey
     : '<PASTE_YOUR_PRIVATE_KEY_HERE>';
-  const links = computeNodePeerLinks(node, vault);
+  const links = computeNodePeerLinks(node, vault, mode);
 
   const lines: string[] = [
     `# WG-Panel — WireGuard Client Config (${node.name})`,
-    `# Zero-Knowledge Blind UDP Relay: ${vpsHost}`,
+    mode === 'vps_hub'
+      ? `# VPS WireGuard Hub: ${vpsHost}`
+      : `# Zero-Knowledge Blind UDP Relay: ${vpsHost}`,
     `[Interface]`,
     `PrivateKey = ${privKey}`,
     `Address = ${node.tunnelIp}/${prefix}`,
@@ -49,19 +56,22 @@ export function generateLinuxServerConf(
   vault: VaultData,
   options: LinuxServerOptions = {},
 ): string {
+  const mode: ArchitectureMode = options.mode ?? 'zero_knowledge';
   const vpsHost = vault.settings.vpsPublicHost.trim() || '<VPS_PUBLIC_IP>';
   const prefix = parsePrefixLength(vault.settings.vpnCidr, 24);
   const privKey = node.storePrivateKey && node.privateKey
     ? node.privateKey
     : '<PASTE_YOUR_PRIVATE_KEY_HERE>';
   const outIface = (options.outInterface || 'eth0').replace(/[^a-zA-Z0-9._-]/g, '');
-  const links = computeNodePeerLinks(node, vault);
+  const links = computeNodePeerLinks(node, vault, mode);
 
   const lines: string[] = [
     `# ==============================================================================`,
     `# WG-Panel — Linux Server WireGuard Config (/etc/wireguard/wg0.conf)`,
     `# Node      : ${node.name} (${node.role.toUpperCase()})`,
-    `# Relay VPS : ${vpsHost} (E2EE Blind UDP Relay — VPS tidak memegang key!)`,
+    mode === 'vps_hub'
+      ? `# VPS Hub   : ${vpsHost} (VPS WireGuard Hub — 1 Peer)`
+      : `# Relay VPS : ${vpsHost} (E2EE Blind UDP Relay — VPS tidak memegang key!)`,
     `# Setup     : sudo sysctl -w net.ipv4.ip_forward=1`,
     `#             sudo wg-quick up wg0 && sudo systemctl enable wg-quick@wg0`,
     `# ==============================================================================`,

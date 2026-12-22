@@ -15,6 +15,7 @@ import (
 
 	"wg-panel/internal/config"
 	"wg-panel/internal/crypto"
+	"wg-panel/internal/hub"
 	"wg-panel/internal/relay"
 	"wg-panel/internal/store"
 )
@@ -31,6 +32,7 @@ type Server struct {
 	store           *store.Store
 	relay           *relay.Engine
 	monitor         *relay.HealthMonitor
+	hub             *hub.Engine
 	webFS           fs.FS // rooted at web/dist
 	certFingerprint string
 
@@ -85,6 +87,10 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 
 	mux.HandleFunc("GET /api/monitoring/health", s.requireAuth(s.handleMonitoringHealth))
 
+	mux.HandleFunc("GET /api/hub/status", s.requireAuth(s.handleHubStatus))
+	mux.HandleFunc("PUT /api/hub/sync", s.requireAuth(s.handleHubSync))
+	mux.HandleFunc("POST /api/system/mode", s.requireAuth(s.handleSwitchMode))
+
 	mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	mux.HandleFunc("POST /api/auth/recovery-codes/regenerate", s.requireAuth(s.handleRegenerateRecoveryCodes))
 	mux.HandleFunc("GET /api/security/audit", s.requireAuth(s.handleAuditLogs))
@@ -107,6 +113,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // SetHealthMonitor attaches a running background HealthMonitor instance to the API server.
 func (s *Server) SetHealthMonitor(mon *relay.HealthMonitor) {
 	s.monitor = mon
+}
+
+// SetHubEngine attaches the userspace WireGuard VPS Hub engine to the API server.
+func (s *Server) SetHubEngine(eng *hub.Engine) {
+	s.hub = eng
+}
+
+func (s *Server) getHubEngine() *hub.Engine {
+	if s.hub == nil {
+		s.hub = hub.NewEngine()
+	}
+	return s.hub
 }
 
 func (s *Server) withRateLimit(next http.HandlerFunc) http.HandlerFunc {
@@ -204,6 +222,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if auth {
 		username = sess.Username
 	}
+	mode, _ := s.store.GetArchitectureMode()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"initialized":   init,
 		"authenticated": auth,
@@ -218,6 +237,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"certFingerprintSha256": s.certFingerprint,
 			"relayPortMin":          s.cfg.RelayPortMin,
 			"relayPortMax":          s.cfg.RelayPortMax,
+			"architectureMode":      mode,
 		},
 	})
 }
@@ -280,11 +300,14 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		SetupToken   string          `json:"setupToken"`
-		Username     string          `json:"username"`
-		Password     string          `json:"password"`
-		TOTPCode     string          `json:"totpCode"`
-		InitialVault store.VaultBlob `json:"initialVault"`
+		SetupToken       string          `json:"setupToken"`
+		Username         string          `json:"username"`
+		Password         string          `json:"password"`
+		TOTPCode         string          `json:"totpCode"`
+		InitialVault     store.VaultBlob `json:"initialVault"`
+		ArchitectureMode string          `json:"architectureMode"`
+		HubListenPort    int             `json:"hubListenPort"`
+		VPNCidr          string          `json:"vpnCidr"`
 	}
 	if err := decodeJSONBody(r, &req, 4*1024*1024); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request payload")
@@ -355,6 +378,38 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	s.pending = nil
 	s.setupMu.Unlock()
 
+	archMode := strings.TrimSpace(req.ArchitectureMode)
+	if archMode != "vps_hub" {
+		archMode = "zero_knowledge"
+	}
+	_ = s.store.SetArchitectureMode(archMode)
+
+	var hubResp map[string]any
+	if archMode == "vps_hub" {
+		listenPort := req.HubListenPort
+		if listenPort < s.cfg.RelayPortMin || listenPort > s.cfg.RelayPortMax {
+			listenPort = s.cfg.RelayPortMin
+		}
+		vpnCidr := strings.TrimSpace(req.VPNCidr)
+		if vpnCidr == "" {
+			vpnCidr = "10.100.0.0/24"
+		}
+		hubState, hErr := s.initAndStartVPSHub(listenPort, vpnCidr)
+		if hErr != nil {
+			// Roll back mode safely to zero_knowledge if hub socket bind fails
+			_ = s.store.SetArchitectureMode("zero_knowledge")
+			_ = s.store.ClearVPSHubState()
+			archMode = "zero_knowledge"
+		} else {
+			hubResp = map[string]any{
+				"publicKey":  hubState.PublicKey,
+				"listenPort": hubState.ListenPort,
+				"hubIp":      hubState.HubIP,
+				"vpnCidr":    hubState.VPNCidr,
+			}
+		}
+	}
+
 	s.sessions.checkAndMarkTOTPStep(step)
 	sess, err := s.sessions.create(req.Username)
 	if err != nil {
@@ -363,10 +418,15 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, sess.Token)
 
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"username":      req.Username,
-		"recoveryCodes": plainRecovery,
-	})
+	respBody := map[string]any{
+		"username":         req.Username,
+		"recoveryCodes":    plainRecovery,
+		"architectureMode": archMode,
+	}
+	if hubResp != nil {
+		respBody["hub"] = hubResp
+	}
+	writeJSON(w, http.StatusCreated, respBody)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -797,6 +857,240 @@ func (s *Server) handleMonitoringHealth(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
+}
+
+type hubSyncConfigBlob struct {
+	EnforceACL bool             `json:"enforceAcl"`
+	Peers      []hub.PeerConfig `json:"peers"`
+	ACLRules   []hub.ACLRule    `json:"aclRules"`
+}
+
+func (s *Server) initAndStartVPSHub(listenPort int, vpnCidr string) (*store.VPSHubState, error) {
+	privB64, pubB64, err := hub.GenerateKeypair()
+	if err != nil {
+		return nil, err
+	}
+	encPriv, err := s.encodeTOTPSecret(privB64)
+	if err != nil {
+		return nil, err
+	}
+	hubIP := hub.ComputeDefaultHubIP(vpnCidr)
+	st := store.VPSHubState{
+		Enabled:       true,
+		ListenPort:    listenPort,
+		HubIP:         hubIP,
+		VPNCidr:       vpnCidr,
+		PrivateKeyEnc: encPriv,
+		PublicKey:     pubB64,
+		ConfigJSON:    `{"enforceAcl":false,"peers":[],"aclRules":[]}`,
+	}
+	if err := s.getHubEngine().Start(hub.HubRuntimeConfig{
+		Enabled:    true,
+		ListenPort: st.ListenPort,
+		HubIP:      st.HubIP,
+		VPNCidr:    st.VPNCidr,
+		PrivateKey: privB64,
+		PublicKey:  st.PublicKey,
+		EnforceACL: false,
+	}); err != nil {
+		return nil, err
+	}
+	if err := s.store.SaveVPSHubState(st); err != nil {
+		s.getHubEngine().Stop()
+		return nil, err
+	}
+	return &st, nil
+}
+
+func (s *Server) handleHubStatus(w http.ResponseWriter, r *http.Request, _ *session) {
+	mode, err := s.store.GetArchitectureMode()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to read architecture mode")
+		return
+	}
+	st := s.getHubEngine().Status()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"architectureMode": mode,
+		"hub":              st,
+	})
+}
+
+func (s *Server) handleHubSync(w http.ResponseWriter, r *http.Request, _ *session) {
+	mode, err := s.store.GetArchitectureMode()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to read architecture mode")
+		return
+	}
+	if mode != "vps_hub" {
+		writeJSONError(w, http.StatusConflict, "VPS Hub sync is only available in vps_hub mode")
+		return
+	}
+
+	var req struct {
+		VPNCidr    string           `json:"vpnCidr"`
+		HubIP      string           `json:"hubIp"`
+		ListenPort int              `json:"listenPort"`
+		EnforceACL bool             `json:"enforceAcl"`
+		Peers      []hub.PeerConfig `json:"peers"`
+		ACLRules   []hub.ACLRule    `json:"aclRules"`
+	}
+	if err := decodeJSONBody(r, &req, 2*1024*1024); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid hub sync payload")
+		return
+	}
+
+	hubState, err := s.store.GetVPSHubState()
+	if errors.Is(err, store.ErrNotFound) {
+		listenPort := req.ListenPort
+		if listenPort < s.cfg.RelayPortMin || listenPort > s.cfg.RelayPortMax {
+			listenPort = s.cfg.RelayPortMin
+		}
+		vpnCidr := strings.TrimSpace(req.VPNCidr)
+		if vpnCidr == "" {
+			vpnCidr = "10.100.0.0/24"
+		}
+		hubState, err = s.initAndStartVPSHub(listenPort, vpnCidr)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to initialize VPS Hub: %v", err))
+			return
+		}
+	} else if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load VPS Hub state")
+		return
+	}
+
+	privB64, err := s.decodeTOTPSecret(hubState.PrivateKeyEnc)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to decrypt VPS Hub key")
+		return
+	}
+
+	if req.ListenPort >= s.cfg.RelayPortMin && req.ListenPort <= s.cfg.RelayPortMax {
+		hubState.ListenPort = req.ListenPort
+	}
+	if strings.TrimSpace(req.VPNCidr) != "" {
+		hubState.VPNCidr = strings.TrimSpace(req.VPNCidr)
+	}
+	if strings.TrimSpace(req.HubIP) != "" {
+		hubState.HubIP = strings.TrimSpace(req.HubIP)
+	} else if hubState.HubIP == "" {
+		hubState.HubIP = hub.ComputeDefaultHubIP(hubState.VPNCidr)
+	}
+
+	cfgBlobBytes, err := json.Marshal(hubSyncConfigBlob{
+		EnforceACL: req.EnforceACL,
+		Peers:      req.Peers,
+		ACLRules:   req.ACLRules,
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to encode hub config")
+		return
+	}
+	hubState.ConfigJSON = string(cfgBlobBytes)
+	hubState.Enabled = true
+
+	if err := s.getHubEngine().Sync(hub.HubRuntimeConfig{
+		Enabled:    true,
+		ListenPort: hubState.ListenPort,
+		HubIP:      hubState.HubIP,
+		VPNCidr:    hubState.VPNCidr,
+		PrivateKey: privB64,
+		PublicKey:  hubState.PublicKey,
+		EnforceACL: req.EnforceACL,
+		Peers:      req.Peers,
+		ACLRules:   req.ACLRules,
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to apply VPS Hub config: %v", err))
+		return
+	}
+
+	if err := s.store.SaveVPSHubState(*hubState); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to persist VPS Hub config")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"architectureMode": mode,
+		"hub":              s.getHubEngine().Status(),
+	})
+}
+
+func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request, _ *session) {
+	var req struct {
+		Mode          string `json:"mode"`
+		HubListenPort int    `json:"hubListenPort"`
+		VPNCidr       string `json:"vpnCidr"`
+	}
+	if err := decodeJSONBody(r, &req, 16*1024); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid mode switch payload")
+		return
+	}
+	mode := strings.TrimSpace(req.Mode)
+	if mode != "zero_knowledge" && mode != "vps_hub" {
+		writeJSONError(w, http.StatusBadRequest, "mode must be 'zero_knowledge' or 'vps_hub'")
+		return
+	}
+
+	if mode == "zero_knowledge" {
+		// Stop userspace WireGuard Hub and wipe all Hub keys from SQLite
+		s.getHubEngine().Stop()
+		if err := s.store.ClearVPSHubState(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to clear VPS Hub state")
+			return
+		}
+		if err := s.store.SetArchitectureMode("zero_knowledge"); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to update architecture mode")
+			return
+		}
+		// Restart enabled Blind UDP Relays
+		if relays, err := s.store.ListRelays(); err == nil {
+			for _, rec := range relays {
+				if rec.Enabled {
+					_ = s.relay.StartTunnel(relay.TunnelConfig{
+						ID: rec.ID, PortA: rec.PortA, PortB: rec.PortB, Enabled: rec.Enabled, MaxBps: rec.MaxBps,
+					})
+				}
+			}
+		}
+		_ = s.store.AddAuditLog("MODE_SWITCH", "Switched to zero_knowledge (Blind UDP Relay, 0 WG keys on VPS)")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"architectureMode": "zero_knowledge",
+		})
+		return
+	}
+
+	// Switching to vps_hub: release Blind UDP Relay sockets first to avoid UDP port conflict
+	s.relay.Shutdown()
+
+	listenPort := req.HubListenPort
+	if listenPort < s.cfg.RelayPortMin || listenPort > s.cfg.RelayPortMax {
+		listenPort = s.cfg.RelayPortMin
+	}
+	vpnCidr := strings.TrimSpace(req.VPNCidr)
+	if vpnCidr == "" {
+		vpnCidr = "10.100.0.0/24"
+	}
+
+	hubState, err := s.initAndStartVPSHub(listenPort, vpnCidr)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to start VPS Hub: %v", err))
+		return
+	}
+	if err := s.store.SetArchitectureMode("vps_hub"); err != nil {
+		s.getHubEngine().Stop()
+		writeJSONError(w, http.StatusInternalServerError, "failed to persist vps_hub mode")
+		return
+	}
+	_ = s.store.AddAuditLog("MODE_SWITCH", fmt.Sprintf("Switched to vps_hub (WireGuard Hub UDP:%d)", hubState.ListenPort))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"architectureMode": "vps_hub",
+		"hub": map[string]any{
+			"publicKey":  hubState.PublicKey,
+			"listenPort": hubState.ListenPort,
+			"hubIp":      hubState.HubIP,
+			"vpnCidr":    hubState.VPNCidr,
+		},
+	})
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, sess *session) {
