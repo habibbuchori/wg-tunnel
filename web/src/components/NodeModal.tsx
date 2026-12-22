@@ -183,20 +183,20 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
         <div className="flex items-center justify-between mb-5">
           <div>
-            <h2 className="text-lg font-semibold text-slate-100">
+            <h2 className="text-lg font-semibold text-zinc-100">
               {editingNode ? 'Edit Node VPN' : 'Tambah Node VPN Baru'}
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-zinc-400">
               Keypair Curve25519 di-generate 100% lokal di browser dan disimpan terenkripsi AES-256-GCM.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -211,19 +211,19 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Nama Node</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Nama Node</label>
               <input
                 type="text"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="MikroTik-Pusat-JKT / Laptop-01"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Peran (Role)</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Peran (Role)</label>
               <select
                 value={role}
                 onChange={(e) => {
@@ -239,7 +239,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                     setAllowSpokeRouting(true);
                   }
                 }}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
               >
                 <option value="hub">Hub / Pusat (MikroTik atau Server Pusat)</option>
                 <option value="branch">Cabang / Branch (MikroTik Site-to-Site)</option>
@@ -250,11 +250,11 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Platform</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Platform</label>
               <select
                 value={platform}
                 onChange={(e) => setPlatform(e.target.value as NodePlatform)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
               >
                 <option value="mikrotik_v7">MikroTik RouterOS v7</option>
                 <option value="linux_server">Linux Server (wg-quick)</option>
@@ -263,32 +263,32 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Tunnel IP</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Tunnel IP</label>
               <input
                 type="text"
                 required
                 value={tunnelIp}
                 onChange={(e) => setTunnelIp(e.target.value)}
                 placeholder="10.100.0.1"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">WG Listen Port</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">WG Listen Port</label>
               <input
                 type="number"
                 min={1024}
                 max={65535}
                 value={listenPort}
                 onChange={(e) => setListenPort(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
               Subnet LAN yang Dibagikan (Opsional, pisahkan dengan koma)
             </label>
             <input
@@ -296,7 +296,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               value={lanSubnetsRaw}
               onChange={(e) => setLanSubnetsRaw(e.target.value)}
               placeholder="Contoh: 192.168.10.0/24, 10.20.0.0/16"
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -315,13 +315,13 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               </label>
 
               {autoConnectEnabled && (
-                <div className="space-y-2 pl-6 text-xs text-slate-300">
+                <div className="space-y-2 pl-6 text-xs text-zinc-300">
                   <div className="flex items-center gap-2">
-                    <span className="text-slate-400">Hub Tujuan:</span>
+                    <span className="text-zinc-400">Hub Tujuan:</span>
                     <select
                       value={selectedHubId || hubs[0]?.id || ''}
                       onChange={(e) => setSelectedHubId(e.target.value)}
-                      className="flex-1 px-2.5 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                      className="flex-1 px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
                     >
                       {hubs.map((h) => (
                         <option key={h.id} value={h.id}>
@@ -367,7 +367,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
           )}
 
           {/* Local X25519 Keypair Section */}
-          <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3">
+          <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
                 <KeyRound className="w-4 h-4" />
@@ -383,30 +383,30 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               </button>
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={storePrivateKey}
                 onChange={(e) => setStorePrivateKey(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                className="rounded border-zinc-600 bg-zinc-900 accent-emerald-500"
               />
               Simpan Private Key di dalam Vault E2EE (dibutuhkan untuk 1-klik export config & QR code)
             </label>
 
             {storePrivateKey && (
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Private Key (Terenkripsi di Vault, tak pernah terlihat VPS)</label>
+                <label className="block text-[11px] text-zinc-400 mb-1">Private Key (Terenkripsi di Vault, tak pernah terlihat VPS)</label>
                 <input
                   type="text"
                   value={privateKey}
                   onChange={(e) => handlePrivateKeyChange(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-amber-300 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-amber-300 focus:outline-none focus:border-emerald-500"
                 />
               </div>
             )}
 
             <div>
-              <label className="block text-[11px] text-slate-400 mb-1">
+              <label className="block text-[11px] text-zinc-400 mb-1">
                 Public Key {!storePrivateKey && '(Paste Public Key dari MikroTik / Client)'}
               </label>
               <input
@@ -415,19 +415,19 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 value={publicKey}
                 onChange={(e) => setPublicKey(e.target.value)}
                 readOnly={storePrivateKey}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1">Catatan (Opsional)</label>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">Catatan (Opsional)</label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Lokasi cabang / PIC / keterangan"
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -435,7 +435,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
             >
               Batal
             </button>

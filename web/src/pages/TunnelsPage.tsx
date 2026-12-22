@@ -63,14 +63,12 @@ export function TunnelsPage() {
       return;
     }
 
-    // 1. Allocate opaque UDP port pair on VPS first
     const createdRelay = await apiClient.createRelay({
       portA: input.customPortA,
       portB: input.customPortB,
       enabled: true,
     });
 
-    // 2. Store tunnel metadata & PSK inside client-side E2EE Vault
     const createdTunnel: TunnelItem = {
       id: crypto.randomUUID(),
       relayId: createdRelay.id,
@@ -97,7 +95,6 @@ export function TunnelsPage() {
       await refreshRelays();
       setConfigTunnel(createdTunnel);
     } catch (err) {
-      // Rollback relay allocation if vault save failed
       await apiClient.deleteRelay(createdRelay.id).catch(() => {});
       throw err;
     }
@@ -143,21 +140,21 @@ export function TunnelsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-100">Tunnels & Blind UDP Relay</h2>
-          <p className="text-sm text-slate-400">
-            Hubungkan Pusat ↔ Cabang (MikroTik) atau Pusat ↔ Client melalui pasangan port UDP anonim di VPS.
+          <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Tunnels & Blind Relay</h2>
+          <p className="text-sm text-zinc-400 mt-0.5">
+            Hubungkan Pusat ↔ Cabang atau Client lewat pasangan port UDP anonim di VPS.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => void refreshRelays()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            Refresh Status
+            Refresh
           </button>
           <button
             type="button"
@@ -166,32 +163,32 @@ export function TunnelsPage() {
               setEditingTunnel(null);
               setModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer disabled:opacity-40"
           >
-            <Plus className="w-4 h-4" />
-            Buat Tunnel Baru
+            <Plus className="w-3.5 h-3.5" />
+            Buat Tunnel
           </button>
         </div>
       </div>
 
       {vault.nodes.length < 2 && (
-        <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+        <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200/90">
           Tambahkan minimal <strong>2 Node</strong> di menu Nodes (misal: 1 MikroTik Pusat + 1 Cabang/Client) sebelum membuat tunnel.
         </div>
       )}
 
       {error && (
-        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
+        <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-sm text-rose-300">
           {error}
         </div>
       )}
 
       {vault.tunnels.length === 0 ? (
-        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-12 text-center">
-          <Cable className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-          <p className="text-slate-300 font-medium">Belum ada Tunnel Blind UDP Relay</p>
-          <p className="text-xs text-slate-500 mt-1">
-            Setiap tunnel mengalokasikan sepasang port UDP di VPS (misal 40000 ↔ 45000) untuk meneruskan paket WireGuard terenkripsi E2EE.
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-12 text-center">
+          <Cable className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
+          <p className="text-zinc-300 font-medium text-sm">Belum ada Tunnel Blind UDP Relay</p>
+          <p className="text-xs text-zinc-500 mt-1">
+            Setiap tunnel mengalokasikan sepasang port UDP di VPS untuk meneruskan paket WireGuard terenkripsi E2EE.
           </p>
         </div>
       ) : (
@@ -207,14 +204,14 @@ export function TunnelsPage() {
             const diag = evaluateTunnelDiagnosis(tun, stats, nodeA, nodeB, isRunning);
             const rttLabel = formatRttMs(stats?.handshakeRttMs);
 
-            const badgeClass =
+            const statusColor =
               diag.severity === 'ok'
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                ? 'text-emerald-400'
                 : diag.severity === 'warn'
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                ? 'text-amber-400'
                 : diag.severity === 'error'
-                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                : 'bg-slate-800 text-slate-300 border-slate-700';
+                ? 'text-rose-400'
+                : 'text-zinc-500';
 
             const dotClass =
               diag.severity === 'ok'
@@ -223,138 +220,71 @@ export function TunnelsPage() {
                 ? 'bg-amber-400'
                 : diag.severity === 'error'
                 ? 'bg-rose-400'
-                : 'bg-slate-500';
+                : 'bg-zinc-600';
 
             return (
               <div
                 key={tun.id}
-                className="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-4"
               >
-                <div className="space-y-2.5 flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${badgeClass}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${dotClass}`} />
+                {/* Top Row: Status + Metadata + Clean Action Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${statusColor}`}>
+                      <span className={`w-2 h-2 rounded-full ${dotClass}`} />
                       {diag.badgeLabel}
                     </span>
-                    <span className="font-mono text-xs text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded">
-                      VPS UDP {tun.portA} ↔ {tun.portB}
+                    <span className="text-zinc-700">·</span>
+                    <span className="font-mono text-xs text-zinc-300 bg-zinc-950 border border-zinc-800 px-2 py-0.5 rounded">
+                      UDP {tun.portA} ↔ {tun.portB}
                     </span>
                     {stats?.lastHandshakeAt && (
-                      <span className="text-[11px] text-emerald-300/90 font-mono">
-                        Handshake: {formatRelativeTime(stats.lastHandshakeAt)}
-                        {rttLabel ? ` (${rttLabel})` : ''}
+                      <span className="text-xs text-zinc-500 font-mono">
+                        HS {formatRelativeTime(stats.lastHandshakeAt)}
+                        {rttLabel ? ` · ${rttLabel}` : ''}
                       </span>
                     )}
                     {tun.allowSpokeRoutingViaA && (
-                      <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-                        Inter-Branch Hub
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700/70">
+                        Inter-Branch
                       </span>
                     )}
                     {tun.description && (
-                      <span className="text-xs text-slate-400 truncate">{tun.description}</span>
+                      <span className="text-xs text-zinc-500 truncate">{tun.description}</span>
                     )}
                   </div>
 
-                  {/* Inline Diagnostic Hint when not fully connected */}
-                  {isRunning && diag.severity !== 'ok' && (
-                    <div
-                      className={`px-3 py-2 rounded-lg text-xs flex items-start gap-2 border ${
-                        diag.severity === 'error'
-                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                          : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+                  {/* Clean Restrained Action Bar */}
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfigTunnel(tun)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                    >
+                      <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+                      Config A & B
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProbingTunnel(tun)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                    >
+                      <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                      Cek Koneksi
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === tun.id}
+                      onClick={() => void handleToggleEnabled(tun)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors cursor-pointer disabled:opacity-50 ${
+                        tun.enabled
+                          ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/25'
+                          : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-800'
                       }`}
                     >
-                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span>{diag.headline}</span>
-                    </div>
-                  )}
-
-                  {/* Side A <-> Side B live telemetry */}
-                  <div className="grid grid-cols-1 md:grid-cols-11 gap-2 items-center">
-                    <div className="md:col-span-5 p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-100">
-                          {nodeA?.name ?? '(Node Dihapus)'}
-                        </span>
-                        <span className={`text-[10px] font-mono ${sideAUp ? 'text-emerald-400' : 'text-slate-500'}`}>
-                          {sideAUp ? 'ONLINE' : 'OFFLINE'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400 mt-1">
-                        {nodeA?.tunnelIp} → VPS:{tun.portA}
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-1 flex justify-between">
-                        <span>RX {formatBytes(stats?.sideARxBytes ?? 0)} / TX {formatBytes(stats?.sideATxBytes ?? 0)}</span>
-                        <span>{formatRelativeTime(stats?.sideALastSeen)}</span>
-                      </div>
-                      <div className="text-[10px] font-mono text-slate-500 mt-1">
-                        Init:{stats?.sideAInitPackets ?? 0} · Resp:{stats?.sideARespPackets ?? 0} · Data:{stats?.sideADataPackets ?? 0}
-                        {(stats?.sideADroppedPackets ?? 0) > 0 ? ` · Drop:${stats?.sideADroppedPackets}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="md:col-span-1 flex justify-center">
-                      <ArrowLeftRight className="w-4 h-4 text-slate-500" />
-                    </div>
-
-                    <div className="md:col-span-5 p-3 rounded-xl bg-slate-950/80 border border-slate-800">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-100">
-                          {nodeB?.name ?? '(Node Dihapus)'}
-                        </span>
-                        <span className={`text-[10px] font-mono ${sideBUp ? 'text-emerald-400' : 'text-slate-500'}`}>
-                          {sideBUp ? 'ONLINE' : 'OFFLINE'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400 mt-1">
-                        {nodeB?.tunnelIp} → VPS:{tun.portB}
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-1 flex justify-between">
-                        <span>RX {formatBytes(stats?.sideBRxBytes ?? 0)} / TX {formatBytes(stats?.sideBTxBytes ?? 0)}</span>
-                        <span>{formatRelativeTime(stats?.sideBLastSeen)}</span>
-                      </div>
-                      <div className="text-[10px] font-mono text-slate-500 mt-1">
-                        Init:{stats?.sideBInitPackets ?? 0} · Resp:{stats?.sideBRespPackets ?? 0} · Data:{stats?.sideBDataPackets ?? 0}
-                        {(stats?.sideBDroppedPackets ?? 0) > 0 ? ` · Drop:${stats?.sideBDroppedPackets}` : ''}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Controls */}
-                <div className="flex lg:flex-col items-center justify-end gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setConfigTunnel(tun)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 cursor-pointer"
-                  >
-                    <Terminal className="w-3.5 h-3.5" />
-                    Config A & B
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProbingTunnel(tun)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-                  >
-                    <Activity className="w-3.5 h-3.5" />
-                    Cek Koneksi
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyId === tun.id}
-                    onClick={() => void handleToggleEnabled(tun)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer disabled:opacity-50 ${
-                      tun.enabled
-                        ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    {tun.enabled ? 'Aktif' : 'Nonaktif'}
-                  </button>
-                  <div className="flex items-center gap-1.5">
+                      <Power className="w-3.5 h-3.5" />
+                      {tun.enabled ? 'Aktif' : 'Nonaktif'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -362,7 +292,7 @@ export function TunnelsPage() {
                         setModalOpen(true);
                       }}
                       title="Edit Policy"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+                      className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 cursor-pointer"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
@@ -370,10 +300,79 @@ export function TunnelsPage() {
                       type="button"
                       onClick={() => setDeletingTunnel(tun)}
                       title="Hapus Tunnel"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      className="p-1.5 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
+                  </div>
+                </div>
+
+                {/* Inline Diagnostic Strip when not fully connected */}
+                {isRunning && diag.severity !== 'ok' && (
+                  <div
+                    className={`px-3.5 py-2 rounded-lg text-xs flex items-start gap-2 border ${
+                      diag.severity === 'error'
+                        ? 'bg-rose-500/10 border-rose-500/25 text-rose-200'
+                        : 'bg-zinc-950/90 border-zinc-800 text-zinc-300'
+                    }`}
+                  >
+                    <AlertTriangle
+                      className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                        diag.severity === 'error' ? 'text-rose-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <span>{diag.headline}</span>
+                  </div>
+                )}
+
+                {/* Side A <-> Side B Telemetry */}
+                <div className="grid grid-cols-1 md:grid-cols-11 gap-2.5 items-center tabular-nums">
+                  <div className="md:col-span-5 p-3.5 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-zinc-100">
+                        {nodeA?.name ?? '(Node Dihapus)'}
+                      </span>
+                      <span className={`text-[10px] font-mono ${sideAUp ? 'text-emerald-400' : 'text-zinc-600'}`}>
+                        {sideAUp ? 'ONLINE' : 'OFFLINE'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-zinc-400 mt-1">
+                      {nodeA?.tunnelIp} → VPS:{tun.portA}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-1.5 flex justify-between">
+                      <span>RX {formatBytes(stats?.sideARxBytes ?? 0)} · TX {formatBytes(stats?.sideATxBytes ?? 0)}</span>
+                      <span>{formatRelativeTime(stats?.sideALastSeen)}</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-600 mt-1">
+                      Init {stats?.sideAInitPackets ?? 0} · Resp {stats?.sideARespPackets ?? 0} · Data {stats?.sideADataPackets ?? 0}
+                      {(stats?.sideADroppedPackets ?? 0) > 0 ? ` · Drop ${stats?.sideADroppedPackets}` : ''}
+                    </div>
+                  </div>
+
+                  <div className="md:col-span-1 flex justify-center">
+                    <ArrowLeftRight className="w-4 h-4 text-zinc-600" />
+                  </div>
+
+                  <div className="md:col-span-5 p-3.5 rounded-lg bg-zinc-950/80 border border-zinc-800/80">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-zinc-100">
+                        {nodeB?.name ?? '(Node Dihapus)'}
+                      </span>
+                      <span className={`text-[10px] font-mono ${sideBUp ? 'text-emerald-400' : 'text-zinc-600'}`}>
+                        {sideBUp ? 'ONLINE' : 'OFFLINE'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-zinc-400 mt-1">
+                      {nodeB?.tunnelIp} → VPS:{tun.portB}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-1.5 flex justify-between">
+                      <span>RX {formatBytes(stats?.sideBRxBytes ?? 0)} · TX {formatBytes(stats?.sideBTxBytes ?? 0)}</span>
+                      <span>{formatRelativeTime(stats?.sideBLastSeen)}</span>
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-600 mt-1">
+                      Init {stats?.sideBInitPackets ?? 0} · Resp {stats?.sideBRespPackets ?? 0} · Data {stats?.sideBDataPackets ?? 0}
+                      {(stats?.sideBDroppedPackets ?? 0) > 0 ? ` · Drop ${stats?.sideBDroppedPackets}` : ''}
+                    </div>
                   </div>
                 </div>
               </div>

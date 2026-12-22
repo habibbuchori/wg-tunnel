@@ -122,15 +122,15 @@ export function SetupWizard() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
-      <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
+    <div className="min-h-screen bg-zinc-950 flex items-center justify-center p-4">
+      <div className="max-w-lg w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
             <ShieldCheck className="w-6 h-6 text-emerald-400" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-100">Inisialisasi WG-Panel</h1>
-            <p className="text-xs text-slate-400">
+            <h1 className="text-xl font-bold text-zinc-100">Inisialisasi WG-Panel</h1>
+            <p className="text-xs text-zinc-400">
               Setup Zero-Knowledge Vault & Blind UDP Relay — Langkah {step} dari 4
             </p>
           </div>
@@ -150,37 +150,37 @@ export function SetupWizard() {
 
         {step === 1 && (
           <form onSubmit={handleStep1Next} className="space-y-4">
-            <p className="text-sm text-slate-300">
+            <p className="text-sm text-zinc-300">
               Buat akun admin untuk autentikasi ke server VPS (disimpan sebagai hash <strong>Argon2id</strong>).
             </p>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Username Admin</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Username Admin</label>
               <input
                 type="text"
                 required
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Password Login (min. 12 karakter)</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Password Login (min. 12 karakter)</label>
               <input
                 type="password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Konfirmasi Password Login</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Konfirmasi Password Login</label>
               <input
                 type="password"
                 required
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
               />
             </div>
             <button
@@ -195,18 +195,18 @@ export function SetupWizard() {
 
         {step === 2 && (
           <form onSubmit={handleStep2Next} className="space-y-4">
-            <p className="text-sm text-slate-300">
+            <p className="text-sm text-zinc-300">
               Scan QR code berikut menggunakan <strong>Google Authenticator / Authy / 1Password</strong> lalu masukkan kode 6 digit untuk verifikasi.
             </p>
-            <div className="flex flex-col items-center p-4 rounded-xl bg-slate-950 border border-slate-800">
+            <div className="flex flex-col items-center p-4 rounded-xl bg-zinc-950 border border-zinc-800">
               {totpQr && <img src={totpQr} alt="TOTP QR" className="rounded-lg border-4 border-white w-44 h-44" />}
-              <p className="text-[11px] text-slate-400 mt-3">Secret Key Manual:</p>
+              <p className="text-[11px] text-zinc-400 mt-3">Secret Key Manual:</p>
               <code className="text-xs font-mono text-emerald-300 mt-0.5 select-all break-all text-center">
                 {totpSecret}
               </code>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Kode 6 Digit 2FA</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Kode 6 Digit 2FA</label>
               <input
                 type="text"
                 inputMode="numeric"
@@ -215,14 +215,14 @@ export function SetupWizard() {
                 value={totpCode}
                 onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
                 placeholder="123456"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-center text-lg font-mono tracking-[0.4em] text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-center text-lg font-mono tracking-[0.4em] text-zinc-100"
               />
             </div>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="px-4 py-2.5 rounded-lg text-sm font-medium bg-slate-800 text-slate-200 cursor-pointer"
+                className="px-4 py-2.5 rounded-lg text-sm font-medium bg-zinc-800 text-zinc-200 cursor-pointer"
               >
                 Kembali
               </button>
@@ -246,7 +246,7 @@ export function SetupWizard() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
                 Master Passphrase Vault (min. 10 karakter, berbeda dari password login)
               </label>
               <input
@@ -254,39 +254,39 @@ export function SetupWizard() {
                 required
                 value={masterPassphrase}
                 onChange={(e) => setMasterPassphrase(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">Konfirmasi Master Passphrase</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Konfirmasi Master Passphrase</label>
               <input
                 type="password"
                 required
                 value={confirmMaster}
                 onChange={(e) => setConfirmMaster(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">IP Publik / Domain VPS</label>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">IP Publik / Domain VPS</label>
                 <input
                   type="text"
                   value={vpsPublicHost}
                   onChange={(e) => setVpsPublicHost(e.target.value)}
                   placeholder="203.0.113.10 atau relay.domain.id"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Subnet Tunnel VPN</label>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">Subnet Tunnel VPN</label>
                 <input
                   type="text"
                   value={vpnCidr}
                   onChange={(e) => setVpnCidr(e.target.value)}
                   placeholder="10.100.0.0/24"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
                 />
               </div>
             </div>
@@ -295,7 +295,7 @@ export function SetupWizard() {
               <button
                 type="button"
                 onClick={() => setStep(2)}
-                className="px-4 py-2.5 rounded-lg text-sm font-medium bg-slate-800 text-slate-200 cursor-pointer"
+                className="px-4 py-2.5 rounded-lg text-sm font-medium bg-zinc-800 text-zinc-200 cursor-pointer"
               >
                 Kembali
               </button>
@@ -319,9 +319,9 @@ export function SetupWizard() {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 p-4 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-emerald-300">
+            <div className="grid grid-cols-2 gap-2 p-4 rounded-xl bg-zinc-950 border border-zinc-800 font-mono text-xs text-emerald-300">
               {recoveryCodes.map((code) => (
-                <div key={code} className="px-2.5 py-1.5 rounded bg-slate-900 border border-slate-800 text-center">
+                <div key={code} className="px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-center">
                   {code}
                 </div>
               ))}
@@ -334,7 +334,7 @@ export function SetupWizard() {
                   await navigator.clipboard.writeText(recoveryCodes.join('\n'));
                   setCopiedCodes(true);
                 }}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 cursor-pointer"
               >
                 {copiedCodes ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                 {copiedCodes ? 'Tersalin' : 'Copy Semua'}

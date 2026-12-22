@@ -26,7 +26,6 @@ export function SettingsPage() {
     importEncryptedBackup,
   } = useApp();
 
-  // Network settings
   const [vpsPublicHost, setVpsPublicHost] = useState(vault?.settings.vpsPublicHost ?? '');
   const [vpnCidr, setVpnCidr] = useState(vault?.settings.vpnCidr ?? '10.100.0.0/24');
   const [defaultDns, setDefaultDns] = useState(vault?.settings.defaultDns ?? '1.1.1.1');
@@ -34,32 +33,27 @@ export function SettingsPage() {
   const [netMsg, setNetMsg] = useState<string | null>(null);
   const [netErr, setNetErr] = useState<string | null>(null);
 
-  // Change Master Passphrase
   const [curMaster, setCurMaster] = useState('');
   const [newMaster, setNewMaster] = useState('');
   const [masterMsg, setMasterMsg] = useState<string | null>(null);
   const [masterErr, setMasterErr] = useState<string | null>(null);
 
-  // Change Login Password
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
   const [passTotp, setPassTotp] = useState('');
   const [passMsg, setPassMsg] = useState<string | null>(null);
   const [passErr, setPassErr] = useState<string | null>(null);
 
-  // Backup restore
   const [restoreJson, setRestoreJson] = useState('');
   const [restorePass, setRestorePass] = useState('');
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [backupErr, setBackupErr] = useState<string | null>(null);
 
-  // Recovery codes regeneration
   const [recPass, setRecPass] = useState('');
   const [recTotp, setRecTotp] = useState('');
   const [newRecCodes, setNewRecCodes] = useState<string[] | null>(null);
   const [recErr, setRecErr] = useState<string | null>(null);
 
-  // Audit logs
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
@@ -150,7 +144,7 @@ export function SettingsPage() {
       a.download = `wg-panel-backup-${new Date().toISOString().slice(0, 10)}.wgpvault`;
       a.click();
       URL.revokeObjectURL(url);
-      setBackupMsg('Backup terenkripsi (.wgpvault) berhasil diunduh. Aman disimpan di mana saja.');
+      setBackupMsg('Backup terenkripsi (.wgpvault) berhasil diunduh.');
     } catch (err) {
       setBackupErr(err instanceof Error ? err.message : 'Gagal export backup.');
     }
@@ -201,21 +195,24 @@ export function SettingsPage() {
     }
   };
 
+  const inputCls =
+    'w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-zinc-600';
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-slate-100">Pengaturan, Backup & Keamanan VPS</h2>
-        <p className="text-sm text-slate-400">
-          Kelola endpoint publik VPS, rotasi kunci enkripsi, disaster recovery, dan mode Local Offline UI.
+        <h2 className="text-lg font-semibold tracking-tight text-zinc-100">Pengaturan & Keamanan</h2>
+        <p className="text-sm text-zinc-400 mt-0.5">
+          Kelola endpoint VPS, backup terenkripsi, rotasi kredensial, dan mode Local Offline UI.
         </p>
       </div>
 
       {/* Security Posture & Local Offline UI */}
-      <div className="bg-slate-900/70 border border-emerald-500/25 rounded-2xl p-5 space-y-4">
-        <div className="flex items-center gap-2.5">
-          <ShieldCheck className="w-5 h-5 text-emerald-400" />
-          <h3 className="text-base font-semibold text-slate-100">
-            Postur Keamanan VPS & Local Offline UI (Anti-Tampering)
+      <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          <h3 className="text-sm font-medium text-zinc-100">
+            Postur Keamanan VPS & Local Offline UI
           </h3>
         </div>
 
@@ -230,21 +227,21 @@ export function SettingsPage() {
           ].map(([label, on]) => (
             <div
               key={String(label)}
-              className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col gap-1"
+              className="p-3 rounded-lg bg-zinc-950/90 border border-zinc-800/80 flex flex-col gap-1"
             >
-              <span className="text-slate-400">{String(label)}</span>
-              <span className={`font-semibold ${on ? 'text-emerald-400' : 'text-slate-500'}`}>
-                {on ? 'AKTIF' : 'Nonaktif'}
+              <span className="text-zinc-500">{String(label)}</span>
+              <span className={`font-medium ${on ? 'text-emerald-400' : 'text-zinc-600'}`}>
+                {on ? 'Aktif' : 'Nonaktif'}
               </span>
             </div>
           ))}
         </div>
 
-        <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+        <div className="p-4 rounded-lg bg-zinc-950/90 border border-zinc-800/80 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
-              <Terminal className="w-4 h-4" />
-              Perintah Local Offline UI (Jalankan di Laptop Admin — Zero-Trust terhadap Frontend VPS)
+            <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
+              <Terminal className="w-3.5 h-3.5 text-zinc-400" />
+              Perintah Local Offline UI (Zero-Trust terhadap Frontend VPS)
             </div>
             <button
               type="button"
@@ -253,142 +250,142 @@ export function SettingsPage() {
                 setCopiedCmd(true);
                 window.setTimeout(() => setCopiedCmd(false), 2000);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-300 border border-zinc-800 cursor-pointer"
             >
               {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedCmd ? 'Tersalin' : 'Copy'}
             </button>
           </div>
-          <code className="block text-xs font-mono text-emerald-300 break-all select-all">
+          <code className="block text-xs font-mono text-zinc-200 break-all select-all">
             {localUICmd}
           </code>
-          <p className="text-[11px] text-slate-500">
-            SHA-256 TLS Fingerprint VPS: <span className="font-mono text-slate-400">{status.security.certFingerprintSha256}</span>
+          <p className="text-[11px] text-zinc-500">
+            SHA-256 TLS Pin: <span className="font-mono text-zinc-400">{status.security.certFingerprintSha256}</span>
           </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Network Settings */}
-        <form onSubmit={handleSaveNetwork} className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
-          <h3 className="text-base font-semibold text-slate-100">Pengaturan Jaringan VPN</h3>
-          {netErr && <p className="text-xs text-rose-300 bg-rose-500/10 p-2.5 rounded-lg">{netErr}</p>}
-          {netMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 p-2.5 rounded-lg">{netMsg}</p>}
+        <form onSubmit={handleSaveNetwork} className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-4">
+          <h3 className="text-sm font-medium text-zinc-100">Pengaturan Jaringan VPN</h3>
+          {netErr && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{netErr}</p>}
+          {netMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">{netMsg}</p>}
           <div>
-            <label className="block text-xs text-slate-300 mb-1">IP Publik / Domain VPS (Endpoint Relay)</label>
+            <label className="block text-xs text-zinc-400 mb-1">IP Publik / Domain VPS (Endpoint Relay)</label>
             <input
               type="text"
               value={vpsPublicHost}
               onChange={(e) => setVpsPublicHost(e.target.value)}
               placeholder="203.0.113.10 atau relay.kantor.id"
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100"
+              className={`${inputCls} font-mono`}
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-300 mb-1">VPN Tunnel CIDR</label>
+              <label className="block text-xs text-zinc-400 mb-1">VPN Tunnel CIDR</label>
               <input
                 type="text"
                 value={vpnCidr}
                 onChange={(e) => setVpnCidr(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100"
+                className={`${inputCls} font-mono`}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Default Keepalive (detik)</label>
+              <label className="block text-xs text-zinc-400 mb-1">Default Keepalive (detik)</label>
               <input
                 type="number"
                 min={5}
                 max={120}
                 value={defaultKeepalive}
                 onChange={(e) => setDefaultKeepalive(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100"
+                className={`${inputCls} font-mono`}
               />
             </div>
           </div>
           <div>
-            <label className="block text-xs text-slate-300 mb-1">Default DNS (untuk Client .conf)</label>
+            <label className="block text-xs text-zinc-400 mb-1">Default DNS (untuk Client .conf)</label>
             <input
               type="text"
               value={defaultDns}
               onChange={(e) => setDefaultDns(e.target.value)}
               placeholder="1.1.1.1"
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100"
+              className={`${inputCls} font-mono`}
             />
           </div>
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            className="px-4 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
           >
-            Simpan Pengaturan Jaringan
+            Simpan Pengaturan
           </button>
         </form>
 
         {/* Encrypted Backup & Restore */}
-        <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-semibold text-slate-100">Backup & Restore Vault (.wgpvault)</h3>
+            <h3 className="text-sm font-medium text-zinc-100">Backup & Restore Vault (.wgpvault)</h3>
             <button
               type="button"
               onClick={() => void handleExportBackup()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/70 transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               Export Backup
             </button>
           </div>
-          <p className="text-xs text-slate-400">
-            Saat migrasi ke VPS baru, restore file <code className="text-slate-200">.wgpvault</code> akan otomatis memulihkan seluruh pasangan port UDP relay di VPS baru!
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Saat migrasi ke VPS baru, restore file <code className="text-zinc-200">.wgpvault</code> akan otomatis memulihkan seluruh pasangan port UDP relay di VPS baru.
           </p>
-          {backupErr && <p className="text-xs text-rose-300 bg-rose-500/10 p-2.5 rounded-lg">{backupErr}</p>}
-          {backupMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 p-2.5 rounded-lg">{backupMsg}</p>}
+          {backupErr && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{backupErr}</p>}
+          {backupMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">{backupMsg}</p>}
           <form onSubmit={handleRestoreBackup} className="space-y-3">
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Pilih File .wgpvault</label>
+              <label className="block text-xs text-zinc-400 mb-1">Pilih File .wgpvault</label>
               <input
                 type="file"
                 accept=".wgpvault,.json"
                 onChange={(e) => void handleBackupFilePick(e)}
-                className="block w-full text-xs text-slate-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700"
+                className="block w-full text-xs text-zinc-400 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-zinc-800 file:bg-zinc-900 file:text-zinc-200 hover:file:bg-zinc-800"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Master Passphrase File Backup</label>
+              <label className="block text-xs text-zinc-400 mb-1">Master Passphrase File Backup</label>
               <input
                 type="password"
                 required
                 value={restorePass}
                 onChange={(e) => setRestorePass(e.target.value)}
                 placeholder="Passphrase saat backup dibuat"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className={inputCls}
               />
             </div>
             <button
               type="submit"
               disabled={!restoreJson || !restorePass}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 cursor-pointer disabled:opacity-40"
             >
               <Upload className="w-3.5 h-3.5" />
-              Restore & Sinkronkan Relays VPS
+              Restore & Sinkronkan Relays
             </button>
           </form>
         </div>
 
         {/* Change Master Passphrase */}
-        <form onSubmit={handleChangeMaster} className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-3.5">
+        <form onSubmit={handleChangeMaster} className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-3.5">
           <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-amber-400" />
-            <h3 className="text-base font-semibold text-slate-100">Ganti Master Passphrase Vault</h3>
+            <Lock className="w-4 h-4 text-zinc-400" />
+            <h3 className="text-sm font-medium text-zinc-100">Ganti Master Passphrase Vault</h3>
           </div>
-          {masterErr && <p className="text-xs text-rose-300 bg-rose-500/10 p-2.5 rounded-lg">{masterErr}</p>}
-          {masterMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 p-2.5 rounded-lg">{masterMsg}</p>}
+          {masterErr && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{masterErr}</p>}
+          {masterMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">{masterMsg}</p>}
           <input
             type="password"
             required
             placeholder="Master Passphrase saat ini"
             value={curMaster}
             onChange={(e) => setCurMaster(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+            className={inputCls}
           />
           <input
             type="password"
@@ -396,32 +393,32 @@ export function SettingsPage() {
             placeholder="Master Passphrase baru (min. 10 karakter)"
             value={newMaster}
             onChange={(e) => setNewMaster(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+            className={inputCls}
           />
           <button
             type="submit"
-            className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer"
+            className="px-4 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 cursor-pointer"
           >
             Enkripsi Ulang Vault
           </button>
         </form>
 
-        {/* Change Login Password & Regenerate Recovery Codes */}
-        <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-5">
+        {/* Change Login Password & Recovery Codes */}
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-5">
           <form onSubmit={handleChangePassword} className="space-y-3">
             <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-base font-semibold text-slate-100">Ganti Password Login Admin</h3>
+              <KeyRound className="w-4 h-4 text-zinc-400" />
+              <h3 className="text-sm font-medium text-zinc-100">Ganti Password Login Admin</h3>
             </div>
-            {passErr && <p className="text-xs text-rose-300 bg-rose-500/10 p-2.5 rounded-lg">{passErr}</p>}
-            {passMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 p-2.5 rounded-lg">{passMsg}</p>}
+            {passErr && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{passErr}</p>}
+            {passMsg && <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">{passMsg}</p>}
             <input
               type="password"
               required
               placeholder="Password login saat ini"
               value={curPass}
               onChange={(e) => setCurPass(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+              className={inputCls}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <input
@@ -430,7 +427,7 @@ export function SettingsPage() {
                 placeholder="Password baru (min. 12 char)"
                 value={newPass}
                 onChange={(e) => setNewPass(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100"
+                className={inputCls}
               />
               <input
                 type="text"
@@ -439,20 +436,20 @@ export function SettingsPage() {
                 placeholder="Kode 2FA (6 digit)"
                 value={passTotp}
                 onChange={(e) => setPassTotp(e.target.value.replace(/\D/g, ''))}
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100"
+                className={`${inputCls} font-mono`}
               />
             </div>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 cursor-pointer"
             >
               Simpan Password Baru
             </button>
           </form>
 
-          <div className="border-t border-slate-800 pt-4 space-y-3">
-            <h4 className="text-xs font-semibold text-slate-300">Regenerate Kode Recovery 2FA</h4>
-            {recErr && <p className="text-xs text-rose-300 bg-rose-500/10 p-2 rounded-lg">{recErr}</p>}
+          <div className="border-t border-zinc-800/80 pt-4 space-y-3">
+            <h4 className="text-xs font-medium text-zinc-300">Regenerate Kode Recovery 2FA</h4>
+            {recErr && <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">{recErr}</p>}
             <form onSubmit={handleRegenRecovery} className="flex flex-wrap gap-2">
               <input
                 type="password"
@@ -460,7 +457,7 @@ export function SettingsPage() {
                 placeholder="Password login"
                 value={recPass}
                 onChange={(e) => setRecPass(e.target.value)}
-                className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100"
+                className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
               />
               <input
                 type="text"
@@ -469,17 +466,17 @@ export function SettingsPage() {
                 placeholder="Kode 2FA"
                 value={recTotp}
                 onChange={(e) => setRecTotp(e.target.value.replace(/\D/g, ''))}
-                className="w-28 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100"
+                className="w-28 px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600/80 hover:bg-amber-600 text-white cursor-pointer"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 cursor-pointer"
               >
                 Buat Baru
               </button>
             </form>
             {newRecCodes && (
-              <div className="grid grid-cols-2 gap-1.5 p-3 rounded-lg bg-slate-950 border border-amber-500/30 font-mono text-xs text-emerald-300">
+              <div className="grid grid-cols-2 gap-1.5 p-3 rounded-lg bg-zinc-950 border border-zinc-800 font-mono text-xs text-emerald-400">
                 {newRecCodes.map((c) => (
                   <div key={c}>{c}</div>
                 ))}
@@ -489,19 +486,19 @@ export function SettingsPage() {
         </div>
       </div>
 
-      {/* Minimal Security Audit Log */}
-      <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
+      {/* Audit Log */}
+      <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <h3 className="text-base font-semibold text-slate-100">Audit Log Keamanan Minimal</h3>
-            <p className="text-xs text-slate-400">
-              Hanya mencatat event autentikasi & operasional tanpa IP peer dan tanpa metadata sensitif.
+            <h3 className="text-sm font-medium text-zinc-100">Audit Log Keamanan</h3>
+            <p className="text-xs text-zinc-500">
+              Event autentikasi & operasional minimal tanpa IP peer dan tanpa metadata sensitif.
             </p>
           </div>
           <button
             type="button"
             onClick={() => void loadAudit()}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" /> Refresh
           </button>
@@ -509,19 +506,19 @@ export function SettingsPage() {
 
         <div className="overflow-x-auto max-h-64 overflow-y-auto">
           <table className="w-full text-left text-xs">
-            <thead className="text-slate-400 border-b border-slate-800">
+            <thead className="text-zinc-500 border-b border-zinc-800/80">
               <tr>
-                <th className="py-2 pr-4">Waktu (UTC)</th>
-                <th className="py-2 pr-4">Event</th>
-                <th className="py-2">Detail</th>
+                <th className="py-2 pr-4 font-medium">Waktu (UTC)</th>
+                <th className="py-2 pr-4 font-medium">Event</th>
+                <th className="py-2 font-medium">Detail</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60 font-mono">
+            <tbody className="divide-y divide-zinc-800/60 font-mono">
               {auditLogs.map((entry) => (
                 <tr key={entry.id}>
-                  <td className="py-2 pr-4 text-slate-500 whitespace-nowrap">{entry.createdAt}</td>
-                  <td className="py-2 pr-4 text-emerald-300 whitespace-nowrap">{entry.eventType}</td>
-                  <td className="py-2 text-slate-300 font-sans">{entry.detail}</td>
+                  <td className="py-2 pr-4 text-zinc-500 whitespace-nowrap">{entry.createdAt}</td>
+                  <td className="py-2 pr-4 text-emerald-400/90 whitespace-nowrap">{entry.eventType}</td>
+                  <td className="py-2 text-zinc-300 font-sans">{entry.detail}</td>
                 </tr>
               ))}
             </tbody>
