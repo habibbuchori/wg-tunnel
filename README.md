@@ -82,9 +82,19 @@ Seluruh konfigurasi jaringan, daftar node, subnet LAN, kredensial MikroTik API, 
 
 ---
 
-## Cara Build & Deployment ke VPS Publik
+## Cara Build, GitHub Releases & Deployment ke VPS Publik
 
-### 1. Build Binary Lokal (Windows + Linux amd64/arm64)
+### 1. Download Binary Siap Pakai (GitHub Releases — Otomatis)
+Binary resmi untuk **Windows (`amd64`/`arm64`), macOS (`amd64`/`arm64`), dan Linux (`amd64`/`arm64`)** beserta file verifikasi `SHA256SUMS.txt` di-build otomatis oleh GitHub Actions ([.github/workflows/release.yml](.github/workflows/release.yml)) dan tersedia di halaman **GitHub Releases**:
+- Unduh dari: `https://github.com/habibbuchori/wg-tunnel/releases/latest`
+- Cara membuat release baru secara otomatis:
+  ```bash
+  git tag v1.1.0
+  git push origin v1.1.0
+  ```
+  *(Atau jalankan manual lewat tab **Actions → Release Binaries → Run workflow** di GitHub.)*
+
+### 2. Build Binary Lokal (Windows + Linux amd64/arm64)
 Di komputer lokal (Windows PowerShell):
 ```powershell
 .\build.ps1
@@ -94,7 +104,7 @@ Script ini otomatis menjalankan `vitest`, `tsc -b && vite build`, `go vet`, `go 
 - `bin\wg-panel-linux-amd64` (untuk VPS Linux x86_64)
 - `bin\wg-panel-linux-arm64` (untuk VPS Linux ARM64)
 
-### 2. Deploy dengan Docker / Podman Compose (Siap untuk VPS 512 MB RAM)
+### 3. Deploy dengan Docker / Podman Compose (Siap untuk VPS 512 MB RAM)
 Dockerfile sudah menggunakan FQIN (`docker.io/library/...`) yang kompatibel dengan Podman serta `GOGC=50 GOMEMLIMIT=384MiB go build -p 1` agar stabil saat build di VPS RAM 512 MB.
 
 1. Salin `.env.example` menjadi `.env`, lalu sesuaikan (disarankan mengisi `WGP_SECRET_PATH` dan `WGP_SERVER_KEY` 64-hex):
@@ -110,13 +120,13 @@ Dockerfile sudah menggunakan FQIN (`docker.io/library/...`) yang kompatibel deng
 3. Catat **TLS SHA-256 Pin** dari log startup.
 4. Pastikan firewall VPS (UFW / firewall provider VPS) membuka TCP `8443` (HTTPS panel) dan UDP `40000-49999` (rentang relay / port VPS Hub).
 
-### 3. Update Versi Terbaru di VPS
+### 4. Update Versi Terbaru di VPS
 ```bash
 cd ~/wg-tunnel && git pull && docker compose up -d --build
 ```
 Migrasi skema SQLite berjalan otomatis saat startup tanpa menghapus Vault maupun tunnel yang sudah ada.
 
-### 4. Deploy dengan Systemd (Alternatif Non-Container)
+### 5. Deploy dengan Systemd (Alternatif Non-Container)
 Upload `bin/wg-panel-linux-amd64`, `deploy/wg-panel.service`, dan `deploy/install-vps.sh` ke VPS, lalu jalankan:
 ```bash
 sudo bash deploy/install-vps.sh ./wg-panel-linux-amd64

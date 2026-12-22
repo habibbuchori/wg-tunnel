@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -186,6 +187,19 @@ export function MikroTikPushPanel({
               {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedCmd ? 'Tersalin' : 'Copy'}
             </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-amber-200/80">
+            <span>Belum punya file binary lokal di PC ini? Unduh resmi (bukan dari VPS) beserta SHA256SUMS:</span>
+            <a
+              href="https://github.com/habibbuchori/wg-tunnel/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/30 font-medium"
+            >
+              <ExternalLink className="w-3 h-3" />
+              Download .exe (GitHub Releases)
+            </a>
           </div>
         </div>
       )}

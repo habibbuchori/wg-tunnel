@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   KeyRound,
   Lock,
   RefreshCw,
@@ -393,23 +394,34 @@ export function SettingsPage() {
         </div>
 
         <div className="p-4 rounded-lg bg-zinc-950/90 border border-zinc-800/80 space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium text-zinc-300">
               <Terminal className="w-3.5 h-3.5 text-zinc-400" />
               Perintah Local Offline UI (Zero-Trust terhadap Frontend VPS)
             </div>
-            <button
-              type="button"
-              onClick={async () => {
-                await navigator.clipboard.writeText(localUICmd);
-                setCopiedCmd(true);
-                window.setTimeout(() => setCopiedCmd(false), 2000);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-300 border border-zinc-800 cursor-pointer"
-            >
-              {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedCmd ? 'Tersalin' : 'Copy'}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <a
+                href="https://github.com/habibbuchori/wg-tunnel/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 text-xs text-emerald-300 border border-zinc-800"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Download Binary
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(localUICmd);
+                  setCopiedCmd(true);
+                  window.setTimeout(() => setCopiedCmd(false), 2000);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-300 border border-zinc-800 cursor-pointer"
+              >
+                {copiedCmd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedCmd ? 'Tersalin' : 'Copy'}
+              </button>
+            </div>
           </div>
           <code className="block text-xs font-mono text-zinc-200 break-all select-all">
             {localUICmd}

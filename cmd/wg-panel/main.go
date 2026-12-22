@@ -25,7 +25,7 @@ import (
 	"wg-panel/internal/store"
 )
 
-const appVersion = "1.0.0"
+var appVersion = "1.0.0"
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
