@@ -54,6 +54,7 @@ function SideConfigCard({
     if (mkMode === 'inc') {
       return generateMikroTikIncrementalPeerScript(node, tunnel, vault, {
         interfaceName: ifaceName,
+        includeFirewall,
         idempotent: true,
       });
     }

@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Cable, KeyRound, RefreshCw, X } from 'lucide-react';
+import { Cable, KeyRound, Layers, RefreshCw, X } from 'lucide-react';
 import { derivePublicKey, generateWireGuardKeypair, isValidWireGuardKey } from '../crypto/wireguardKeys';
 import { allocateNextTunnelIp, isValidIPv4, isValidIPv4CIDR } from '../generators/networkUtils';
 import type { NodeItem, NodePlatform, NodeRole, VaultData } from '../types/vault';
 
 export interface AutoConnectHubOptions {
   hubId: string;
+  groupId?: string;
   allowHubLan: boolean;
   allowNodeLan: boolean;
   allowSpokeRouting: boolean;
@@ -31,9 +32,11 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
   const [publicKey, setPublicKey] = useState('');
   const [notes, setNotes] = useState('');
 
-  // 1-step auto-connect to Hub when creating a new branch/client
   const hubs = vault.nodes.filter((n) => n.role === 'hub');
+  const groups = vault.groups ?? [];
+
   const [autoConnectEnabled, setAutoConnectEnabled] = useState(true);
+  const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedHubId, setSelectedHubId] = useState('');
   const [allowHubLan, setAllowHubLan] = useState(true);
   const [allowNodeLan, setAllowNodeLan] = useState(true);
@@ -60,10 +63,11 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
     } else {
       const kp = generateWireGuardKeypair();
       const firstHub = vault.nodes.find((n) => n.role === 'hub');
-      const nextRole: NodeRole = firstHub ? 'branch' : 'hub';
+      const firstGroup = (vault.groups ?? [])[0];
+      const nextRole: NodeRole = firstHub ? 'client' : 'hub';
       setName('');
       setRole(nextRole);
-      setPlatform('mikrotik_v7');
+      setPlatform(nextRole === 'client' ? 'wg_client' : 'mikrotik_v7');
       setTunnelIp(allocateNextTunnelIp(vault.settings.vpnCidr, vault.nodes));
       setLanSubnetsRaw('');
       setListenPort(51820);
@@ -72,16 +76,18 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       setPublicKey(kp.publicKey);
       setNotes('');
       setAutoConnectEnabled(Boolean(firstHub));
-      setSelectedHubId(firstHub?.id ?? '');
+      setSelectedGroupId(firstGroup?.id ?? '');
+      setSelectedHubId(firstGroup?.hubNodeId ?? firstHub?.id ?? '');
       setAllowHubLan(true);
-      setAllowNodeLan(nextRole === 'branch');
-      setAllowSpokeRouting(nextRole === 'branch');
+      setAllowNodeLan(false);
+      setAllowSpokeRouting(false);
     }
   }, [open, editingNode, vault]);
 
   if (!open) return null;
 
   const canAutoConnect = !editingNode && role !== 'hub' && hubs.length > 0;
+  const chosenGroup = groups.find((g) => g.id === selectedGroupId);
 
   const handleRegenerateKeys = () => {
     const kp = generateWireGuardKeypair();
@@ -125,10 +131,13 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       return;
     }
 
-    const lanSubnets = lanSubnetsRaw
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const lanSubnets =
+      role === 'client'
+        ? []
+        : lanSubnetsRaw
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
     for (const cidr of lanSubnets) {
       if (!isValidIPv4CIDR(cidr)) {
         setError(`Subnet LAN tidak valid: "${cidr}" (gunakan format CIDR, misal 192.168.10.0/24).`);
@@ -160,13 +169,15 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       createdAt: editingNode?.createdAt ?? new Date().toISOString(),
     };
 
+    const resolvedHubId = chosenGroup?.hubNodeId || selectedHubId || hubs[0]?.id;
     const autoConn: AutoConnectHubOptions | undefined =
-      canAutoConnect && autoConnectEnabled && (selectedHubId || hubs[0]?.id)
+      canAutoConnect && autoConnectEnabled && resolvedHubId
         ? {
-            hubId: selectedHubId || hubs[0].id,
-            allowHubLan,
-            allowNodeLan,
-            allowSpokeRouting,
+            hubId: resolvedHubId,
+            groupId: chosenGroup?.id,
+            allowHubLan: chosenGroup ? chosenGroup.hubAccessMode === 'all_hub_lan' : allowHubLan,
+            allowNodeLan: chosenGroup ? chosenGroup.allowMemberLan : allowNodeLan,
+            allowSpokeRouting: chosenGroup ? chosenGroup.allowInterMember : allowSpokeRouting,
           }
         : undefined;
 
@@ -186,7 +197,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
         <div className="flex items-center justify-between mb-5">
           <div>
-            <h2 className="text-lg font-semibold text-zinc-100">
+            <h2 className="text-base font-semibold text-zinc-100">
               {editingNode ? 'Edit Node VPN' : 'Tambah Node VPN Baru'}
             </h2>
             <p className="text-xs text-zinc-400">
@@ -217,8 +228,8 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="MikroTik-Pusat-JKT / Laptop-01"
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+                placeholder="HP-Budi / MikroTik-Cabang-A"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-600"
               />
             </div>
 
@@ -237,13 +248,15 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                     setPlatform('mikrotik_v7');
                     setAllowNodeLan(true);
                     setAllowSpokeRouting(true);
+                  } else {
+                    setPlatform('mikrotik_v7');
                   }
                 }}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-600"
               >
-                <option value="hub">Hub / Pusat (MikroTik atau Server Pusat)</option>
+                <option value="hub">Hub / Pusat (Gateway MikroTik / Linux)</option>
                 <option value="branch">Cabang / Branch (MikroTik Site-to-Site)</option>
-                <option value="client">Client (Laptop / HP / Remote User)</option>
+                <option value="client">Client End-User (HP / Laptop / PC)</option>
               </select>
             </div>
           </div>
@@ -254,7 +267,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
               <select
                 value={platform}
                 onChange={(e) => setPlatform(e.target.value as NodePlatform)}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-600"
               >
                 <option value="mikrotik_v7">MikroTik RouterOS v7</option>
                 <option value="linux_server">Linux Server (wg-quick)</option>
@@ -270,7 +283,7 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 value={tunnelIp}
                 onChange={(e) => setTunnelIp(e.target.value)}
                 placeholder="10.100.0.1"
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm font-mono text-zinc-100 focus:outline-none focus:border-zinc-600"
               />
             </div>
 
@@ -282,27 +295,32 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 max={65535}
                 value={listenPort}
                 onChange={(e) => setListenPort(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm font-mono text-zinc-100 focus:outline-none focus:border-zinc-600"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1">
-              Subnet LAN yang Dibagikan (Opsional, pisahkan dengan koma)
-            </label>
-            <input
-              type="text"
-              value={lanSubnetsRaw}
-              onChange={(e) => setLanSubnetsRaw(e.target.value)}
-              placeholder="Contoh: 192.168.10.0/24, 10.20.0.0/16"
-              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100 focus:outline-none focus:border-emerald-500"
-            />
-          </div>
+          {/* Only show LAN Subnets for Hub / MikroTik Branch (cleanly hidden for End-User clients) */}
+          {role !== 'client' && (
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                {role === 'hub'
+                  ? 'Subnet LAN Kantor Pusat (mis. 192.168.0.0/23 — pisahkan koma)'
+                  : 'Subnet LAN Cabang ini (mis. 192.168.10.0/24 — pisahkan koma)'}
+              </label>
+              <input
+                type="text"
+                value={lanSubnetsRaw}
+                onChange={(e) => setLanSubnetsRaw(e.target.value)}
+                placeholder={role === 'hub' ? '192.168.0.0/23' : '192.168.10.0/24'}
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm font-mono text-zinc-100 focus:outline-none focus:border-zinc-600"
+              />
+            </div>
+          )}
 
-          {/* 1-Step Auto-Connect to Hub */}
+          {/* 1-Step Join Group / Auto-Connect to Hub */}
           {canAutoConnect && (
-            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2.5">
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-2.5">
               <label className="flex items-center gap-2 text-xs font-semibold text-emerald-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -311,54 +329,109 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                   className="accent-emerald-500"
                 />
                 <Cable className="w-4 h-4" />
-                Langsung hubungkan ke Pusat & tampilkan Config Kedua Sisi (1 Langkah)
+                Langsung hubungkan ke Pusat & tampilkan Config Kedua Sisi
               </label>
 
               {autoConnectEnabled && (
-                <div className="space-y-2 pl-6 text-xs text-zinc-300">
-                  <div className="flex items-center gap-2">
-                    <span className="text-zinc-400">Hub Tujuan:</span>
-                    <select
-                      value={selectedHubId || hubs[0]?.id || ''}
-                      onChange={(e) => setSelectedHubId(e.target.value)}
-                      className="flex-1 px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
-                    >
-                      {hubs.map((h) => (
-                        <option key={h.id} value={h.id}>
-                          {h.name} ({h.tunnelIp})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={allowHubLan}
-                      onChange={(e) => setAllowHubLan(e.target.checked)}
-                      className="accent-emerald-500"
-                    />
-                    Izinkan node baru mengakses subnet LAN Pusat
-                  </label>
-                  {role === 'branch' && (
+                <div className="space-y-2.5 pl-6 text-xs text-zinc-300">
+                  {groups.length > 0 && (
+                    <div>
+                      <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 mb-1">
+                        <Layers className="w-3.5 h-3.5 text-emerald-400" />
+                        Pilih Grup Tunnel (Rekomendasi — izin otomatis mengikuti grup)
+                      </label>
+                      <select
+                        value={selectedGroupId}
+                        onChange={(e) => setSelectedGroupId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-zinc-100"
+                      >
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} (
+                            {g.hubAccessMode === 'specific_targets'
+                              ? `Whitelist: ${g.allowedHubTargets.join(', ')}`
+                              : g.hubAccessMode === 'all_hub_lan'
+                              ? 'Seluruh LAN Pusat'
+                              : 'Hanya Gateway'}
+                            )
+                          </option>
+                        ))}
+                        <option value="">-- Custom (Tanpa Grup) --</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {chosenGroup ? (
+                    <div className="p-2.5 rounded-lg bg-zinc-950/80 border border-zinc-800 text-[11px] text-zinc-400 space-y-0.5">
+                      <div>
+                        Gateway:{' '}
+                        <strong className="text-zinc-200">
+                          {vault.nodes.find((n) => n.id === chosenGroup.hubNodeId)?.name ?? 'Hub'}
+                        </strong>
+                      </div>
+                      <div>
+                        Akses Lokal Pusat:{' '}
+                        <span className="font-mono text-emerald-400">
+                          {chosenGroup.hubAccessMode === 'specific_targets'
+                            ? chosenGroup.allowedHubTargets.join(', ')
+                            : chosenGroup.hubAccessMode === 'all_hub_lan'
+                            ? 'Seluruh LAN Pusat'
+                            : 'Hanya Gateway'}
+                        </span>
+                      </div>
+                      <div>
+                        Proteksi:{' '}
+                        {chosenGroup.enforceFirewallAcl ? 'Strict Firewall ACL' : 'Standard'} ·{' '}
+                        {chosenGroup.enableNatToLan ? 'Auto-NAT LAN' : 'No NAT'}
+                      </div>
+                    </div>
+                  ) : (
                     <>
+                      <div className="flex items-center gap-2">
+                        <span className="text-zinc-400">Gateway Pusat:</span>
+                        <select
+                          value={selectedHubId || hubs[0]?.id || ''}
+                          onChange={(e) => setSelectedHubId(e.target.value)}
+                          className="flex-1 px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 text-zinc-100"
+                        >
+                          {hubs.map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name} ({h.tunnelIp})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={allowNodeLan}
-                          onChange={(e) => setAllowNodeLan(e.target.checked)}
+                          checked={allowHubLan}
+                          onChange={(e) => setAllowHubLan(e.target.checked)}
                           className="accent-emerald-500"
                         />
-                        Izinkan Pusat mengakses subnet LAN cabang ini
+                        Izinkan node baru mengakses subnet LAN Pusat
                       </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={allowSpokeRouting}
-                          onChange={(e) => setAllowSpokeRouting(e.target.checked)}
-                          className="accent-emerald-500"
-                        />
-                        Aktifkan Inter-Branch Routing via Hub
-                      </label>
+                      {role === 'branch' && (
+                        <>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowNodeLan}
+                              onChange={(e) => setAllowNodeLan(e.target.checked)}
+                              className="accent-emerald-500"
+                            />
+                            Izinkan Pusat mengakses subnet LAN cabang ini
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={allowSpokeRouting}
+                              onChange={(e) => setAllowSpokeRouting(e.target.checked)}
+                              className="accent-emerald-500"
+                            />
+                            Aktifkan Inter-Branch Routing via Hub
+                          </label>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -369,17 +442,17 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
           {/* Local X25519 Keypair Section */}
           <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
                 <KeyRound className="w-4 h-4" />
                 WireGuard Keypair (Lokal Browser X25519)
               </div>
               <button
                 type="button"
                 onClick={handleRegenerateKeys}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                Generate Keypair Baru
+                Generate Baru
               </button>
             </div>
 
@@ -390,23 +463,23 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 onChange={(e) => setStorePrivateKey(e.target.checked)}
                 className="rounded border-zinc-600 bg-zinc-900 accent-emerald-500"
               />
-              Simpan Private Key di dalam Vault E2EE (dibutuhkan untuk 1-klik export config & QR code)
+              Simpan Private Key di dalam Vault E2EE (untuk 1-klik export config & QR code)
             </label>
 
             {storePrivateKey && (
               <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Private Key (Terenkripsi di Vault, tak pernah terlihat VPS)</label>
+                <label className="block text-[11px] text-zinc-500 mb-1">Private Key (Terenkripsi di Vault)</label>
                 <input
                   type="text"
                   value={privateKey}
                   onChange={(e) => handlePrivateKeyChange(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-amber-300 focus:outline-none focus:border-emerald-500"
+                  className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-amber-300 focus:outline-none focus:border-zinc-600"
                 />
               </div>
             )}
 
             <div>
-              <label className="block text-[11px] text-zinc-400 mb-1">
+              <label className="block text-[11px] text-zinc-500 mb-1">
                 Public Key {!storePrivateKey && '(Paste Public Key dari MikroTik / Client)'}
               </label>
               <input
@@ -415,19 +488,19 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                 value={publicKey}
                 onChange={(e) => setPublicKey(e.target.value)}
                 readOnly={storePrivateKey}
-                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-emerald-300 focus:outline-none focus:border-emerald-500"
+                className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-emerald-300 focus:outline-none focus:border-zinc-600"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1">Catatan (Opsional)</label>
+            <label className="block text-xs font-medium text-zinc-400 mb-1">Catatan (Opsional)</label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Lokasi cabang / PIC / keterangan"
-              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-600"
             />
           </div>
 
@@ -435,21 +508,23 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
             >
               {submitting
                 ? 'Menyimpan...'
                 : editingNode
                 ? 'Simpan Perubahan'
                 : canAutoConnect && autoConnectEnabled
-                ? 'Tambah Node & Buat Tunnel'
+                ? chosenGroup
+                  ? `Tambah & Gabung "${chosenGroup.name}"`
+                  : 'Tambah Node & Buat Tunnel'
                 : 'Tambah Node'}
             </button>
           </div>

@@ -1,5 +1,20 @@
 export type NodeRole = 'hub' | 'branch' | 'client';
 export type NodePlatform = 'mikrotik_v7' | 'linux_server' | 'wg_client';
+export type HubAccessMode = 'gateway_only' | 'specific_targets' | 'all_hub_lan';
+
+export interface AccessGroup {
+  id: string;
+  name: string;
+  hubNodeId: string;
+  hubAccessMode: HubAccessMode;
+  allowedHubTargets: string[]; // Normalized CIDRs (e.g. "192.168.0.111/32", "192.168.0.0/24")
+  allowMemberLan: boolean;     // For MikroTik/Router members (not end-user clients)
+  allowInterMember: boolean;   // Inter-branch routing via Hub
+  enforceFirewallAcl: boolean; // Auto strict RouterOS v7 accept-above-drop ACL on Hub
+  enableNatToLan: boolean;     // Auto srcnat masquerade to allowed targets on Hub
+  description: string;
+  createdAt: string;
+}
 
 export interface NetworkSettings {
   vpsPublicHost: string; // Public IP or DNS hostname of the VPS Blind Relay
@@ -26,16 +41,19 @@ export interface NodeItem {
 export interface TunnelItem {
   id: string;
   relayId: string;         // Opaque UUID matching VPS SQLite relays.id
+  groupId?: string;        // Optional NetBird-style AccessGroup ID (inherits group policy dynamically)
   nodeAId: string;         // Typically Hub / Pusat
   nodeBId: string;         // Branch (MikroTik) or Client
   portA: number;           // VPS UDP port for Side A
   portB: number;           // VPS UDP port for Side B
   presharedKey: string;    // 32-byte base64 WireGuard PSK (post-quantum symmetric resistance)
-  allowALanToB: boolean;   // Allow Side B to reach Side A's LAN subnets
-  allowBLanToA: boolean;   // Allow Side A to reach Side B's LAN subnets
+  allowALanToB: boolean;   // Allow Side B to reach Side A's LAN subnets (used when groupId unset)
+  allowBLanToA: boolean;   // Allow Side A to reach Side B's LAN subnets (used when groupId unset)
   allowSpokeRoutingViaA: boolean; // Propagate other spokes' subnets to Side B via Hub A
   customAllowedAtoB: string[];    // Extra CIDRs reachable from A -> B
   customAllowedBtoA: string[];    // Extra CIDRs reachable from B -> A
+  enforceFirewallAcl?: boolean;   // Strict Hub ACL for custom tunnels without a group
+  enableNatToLan?: boolean;       // Auto-NAT to allowed Hub targets for custom tunnels without a group
   keepalive: number;       // PersistentKeepalive seconds
   enabled: boolean;
   description: string;
@@ -45,6 +63,7 @@ export interface TunnelItem {
 export interface VaultData {
   schemaVersion: number;
   settings: NetworkSettings;
+  groups?: AccessGroup[];
   nodes: NodeItem[];
   tunnels: TunnelItem[];
 }
@@ -184,6 +203,7 @@ export function createEmptyVault(vpsPublicHost = '', vpnCidr = '10.100.0.0/24'):
       defaultDns: '1.1.1.1',
       defaultKeepalive: 25,
     },
+    groups: [],
     nodes: [],
     tunnels: [],
   };

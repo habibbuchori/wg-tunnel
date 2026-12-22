@@ -39,6 +39,7 @@ export function TunnelsPage() {
 
   const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
   const relayMap = new Map(relays.map((r) => [r.id, r]));
+  const groupMap = new Map((vault.groups ?? []).map((g) => [g.id, g]));
 
   const handleSaveTunnel = async (input: TunnelFormInput, existing?: TunnelItem) => {
     setError(null);
@@ -48,12 +49,15 @@ export function TunnelsPage() {
         if (idx >= 0) {
           draft.tunnels[idx] = {
             ...draft.tunnels[idx],
+            groupId: input.groupId,
             presharedKey: input.presharedKey,
             allowALanToB: input.allowALanToB,
             allowBLanToA: input.allowBLanToA,
             allowSpokeRoutingViaA: input.allowSpokeRoutingViaA,
             customAllowedAtoB: input.customAllowedAtoB,
             customAllowedBtoA: input.customAllowedBtoA,
+            enforceFirewallAcl: input.enforceFirewallAcl,
+            enableNatToLan: input.enableNatToLan,
             keepalive: input.keepalive,
             description: input.description,
           };
@@ -72,6 +76,7 @@ export function TunnelsPage() {
     const createdTunnel: TunnelItem = {
       id: crypto.randomUUID(),
       relayId: createdRelay.id,
+      groupId: input.groupId,
       nodeAId: input.nodeAId,
       nodeBId: input.nodeBId,
       portA: createdRelay.portA,
@@ -82,6 +87,8 @@ export function TunnelsPage() {
       allowSpokeRoutingViaA: input.allowSpokeRoutingViaA,
       customAllowedAtoB: input.customAllowedAtoB,
       customAllowedBtoA: input.customAllowedBtoA,
+      enforceFirewallAcl: input.enforceFirewallAcl,
+      enableNatToLan: input.enableNatToLan,
       keepalive: input.keepalive,
       enabled: true,
       description: input.description,
@@ -244,7 +251,12 @@ export function TunnelsPage() {
                         {rttLabel ? ` · ${rttLabel}` : ''}
                       </span>
                     )}
-                    {tun.allowSpokeRoutingViaA && (
+                    {tun.groupId && groupMap.get(tun.groupId) && (
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-medium">
+                        Grup: {groupMap.get(tun.groupId)?.name}
+                      </span>
+                    )}
+                    {tun.allowSpokeRoutingViaA && !tun.groupId && (
                       <span className="text-[11px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700/70">
                         Inter-Branch
                       </span>

@@ -72,6 +72,7 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
     const newTunnel: TunnelItem = {
       id: crypto.randomUUID(),
       relayId: createdRelay.id,
+      groupId: autoConnect.groupId,
       nodeAId: autoConnect.hubId,
       nodeBId: node.id,
       portA: createdRelay.portA,
@@ -82,9 +83,11 @@ export function NodesPage({ onExportNode }: NodesPageProps) {
       allowSpokeRoutingViaA: autoConnect.allowSpokeRouting,
       customAllowedAtoB: [],
       customAllowedBtoA: [],
+      enforceFirewallAcl: false,
+      enableNatToLan: node.role === 'client',
       keepalive: vault.settings.defaultKeepalive || 25,
       enabled: true,
-      description: `Auto-tunnel ke ${node.name}`,
+      description: autoConnect.groupId ? '' : `Auto-tunnel ke ${node.name}`,
       createdAt: new Date().toISOString(),
     };
 

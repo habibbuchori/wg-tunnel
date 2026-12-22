@@ -6,7 +6,12 @@ import {
   generateMikroTikPeersSyncScript,
 } from './mikrotik';
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
-import { allocateNextTunnelIp, computeRelayRates, formatBitrateOrBps } from './networkUtils';
+import {
+  allocateNextTunnelIp,
+  computeRelayRates,
+  formatBitrateOrBps,
+  normalizeTargetCidr,
+} from './networkUtils';
 import { evaluateNodeStatus, evaluateTunnelDiagnosis } from './connectionStatus';
 
 const sampleVault: VaultData = {
@@ -291,5 +296,54 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     expect(rates['rel-1'].flowingBtoA).toBe(true);
     expect(formatBitrateOrBps(3072)).toBe('3.00 KB/s');
     expect(formatBitrateOrBps(0)).toBe('0 B/s');
+  });
+
+  it('normalizes plain IPv4 targets and generates strict group Firewall ACL + Auto-NAT in exact reverse order', () => {
+    expect(normalizeTargetCidr('192.168.0.111')).toBe('192.168.0.111/32');
+    expect(normalizeTargetCidr('192.168.0.0/23')).toBe('192.168.0.0/23');
+    expect(normalizeTargetCidr('999.1.1.1')).toBeNull();
+
+    const groupedVault: VaultData = {
+      ...sampleVault,
+      groups: [
+        {
+          id: 'grp-erp',
+          name: 'Staff ERP',
+          hubNodeId: 'hub-1',
+          hubAccessMode: 'specific_targets',
+          allowedHubTargets: ['192.168.0.111/32'],
+          allowMemberLan: false,
+          allowInterMember: false,
+          enforceFirewallAcl: true,
+          enableNatToLan: true,
+          description: 'Hanya akses server ERP 0.111',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      tunnels: [
+        {
+          ...sampleVault.tunnels[2], // hub-1 <-> client-1
+          groupId: 'grp-erp',
+        },
+      ],
+    };
+
+    // Client config must receive ONLY Hub IP + whitelisted 192.168.0.111/32
+    const clientConf = generateWireGuardClientConf(groupedVault.nodes[3], groupedVault);
+    expect(clientConf).toContain('AllowedIPs = 10.100.0.1/32, 192.168.0.111/32');
+    expect(clientConf).not.toContain('192.168.1.0/24');
+
+    // Hub sync script must create address-lists, emit drop-others BEFORE allow (so place-before=0 puts allow ABOVE drop!), and emit NAT masquerade
+    const hubSync = generateMikroTikPeersSyncScript(groupedVault.nodes[0], groupedVault);
+    expect(hubSync).toContain('/ip/firewall/address-list/add list="WGP-MEM-STAFF-ERP" address=10.100.0.10/32');
+    expect(hubSync).toContain('/ip/firewall/address-list/add list="WGP-DST-STAFF-ERP" address=192.168.0.111/32');
+    expect(hubSync).toContain('action=masquerade comment="WGP-ACL:wg-pusat nat Staff ERP"');
+
+    const dropPos = hubSync.indexOf('action=drop comment="WGP-ACL:wg-pusat drop-others"');
+    const allowPos = hubSync.indexOf('src-address-list="WGP-MEM-STAFF-ERP" dst-address-list="WGP-DST-STAFF-ERP" action=accept');
+    const inputPos = hubSync.indexOf('chain=input in-interface="wg-pusat" action=accept');
+    expect(dropPos).toBeGreaterThan(-1);
+    expect(allowPos).toBeGreaterThan(dropPos);
+    expect(inputPos).toBeGreaterThan(allowPos);
   });
 });

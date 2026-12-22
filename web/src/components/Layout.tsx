@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Cable,
+  Layers,
   Lock,
   LogOut,
   Network,
@@ -10,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
-export type NavTab = 'dashboard' | 'nodes' | 'tunnels' | 'settings';
+export type NavTab = 'dashboard' | 'groups' | 'nodes' | 'tunnels' | 'settings';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -20,6 +21,7 @@ interface LayoutProps {
 
 const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'dashboard', label: 'Dashboard', icon: Network },
+  { id: 'groups', label: 'Grup Tunnel', icon: Layers },
   { id: 'nodes', label: 'Nodes', icon: Server },
   { id: 'tunnels', label: 'Tunnels', icon: Cable },
   { id: 'settings', label: 'Pengaturan', icon: Settings },

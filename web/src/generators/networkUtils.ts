@@ -1,4 +1,11 @@
-import type { NodeItem, RelayInfo, RelayLiveRate, TunnelItem, VaultData } from '../types/vault';
+import type {
+  AccessGroup,
+  NodeItem,
+  RelayInfo,
+  RelayLiveRate,
+  TunnelItem,
+  VaultData,
+} from '../types/vault';
 
 export function isValidIPv4(ip: string): boolean {
   const parts = ip.trim().split('.');
@@ -17,6 +24,22 @@ export function isValidIPv4CIDR(cidr: string): boolean {
   if (!/^\d+$/.test(prefixStr)) return false;
   const prefix = Number(prefixStr);
   return prefix >= 0 && prefix <= 32;
+}
+
+/**
+ * Accepts either a plain IPv4 address ("192.168.0.111" -> "192.168.0.111/32")
+ * or a valid IPv4 CIDR ("192.168.0.0/23"). Returns null if invalid.
+ */
+export function normalizeTargetCidr(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (isValidIPv4(trimmed)) {
+    return `${trimmed}/32`;
+  }
+  if (isValidIPv4CIDR(trimmed)) {
+    return trimmed;
+  }
+  return null;
 }
 
 export function ipv4ToInt(ip: string): number {
@@ -57,6 +80,20 @@ export function allocateNextTunnelIp(vpnCidr: string, existingNodes: NodeItem[])
   return intToIPv4((network + 1) >>> 0);
 }
 
+export interface ResolvedTunnelPolicy {
+  group?: AccessGroup;
+  /** Local IPs/subnets behind Side A (Hub) that Side B (User/Cabang) is allowed to reach */
+  allowedHubTargetsForB: string[];
+  /** Local subnets behind Side B (MikroTik Cabang/Router) that Side A (Hub) is allowed to reach */
+  allowedMemberLanForA: string[];
+  /** Whether inter-branch routing via Hub A is enabled */
+  allowInterMember: boolean;
+  /** Whether Hub MikroTik should enforce strict whitelist ACL (accept targets, drop others) */
+  enforceFirewallAcl: boolean;
+  /** Whether Hub MikroTik should NAT masquerade VPN traffic to allowed local targets */
+  enableNatToLan: boolean;
+}
+
 export interface PeerLinkView {
   tunnel: TunnelItem;
   localSide: 'A' | 'B';
@@ -65,9 +102,10 @@ export interface PeerLinkView {
   remoteVpsPort: number;
   allowedIps: string[];
   remoteLanRoutes: string[];
+  policy: ResolvedTunnelPolicy;
 }
 
-function dedupeCidrs(list: string[]): string[] {
+export function dedupeCidrs(list: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of list) {
@@ -80,8 +118,67 @@ function dedupeCidrs(list: string[]): string[] {
 }
 
 /**
+ * Resolves the effective access & routing policy for a tunnel, inheriting dynamically
+ * from its AccessGroup when tunnel.groupId is assigned, or falling back to custom fields.
+ */
+export function resolveTunnelPolicy(
+  tunnel: TunnelItem,
+  vault: VaultData,
+  nodeA?: NodeItem,
+  nodeB?: NodeItem,
+): ResolvedTunnelPolicy {
+  const group = tunnel.groupId
+    ? (vault.groups ?? []).find((g) => g.id === tunnel.groupId)
+    : undefined;
+
+  if (group) {
+    let hubTargets: string[] = [];
+    if (group.hubAccessMode === 'all_hub_lan') {
+      hubTargets = [...(nodeA?.lanSubnets ?? [])];
+    } else if (group.hubAccessMode === 'specific_targets') {
+      hubTargets = [...group.allowedHubTargets];
+    }
+
+    const memberLan: string[] =
+      group.allowMemberLan && nodeB && nodeB.role !== 'client'
+        ? [...nodeB.lanSubnets]
+        : [];
+
+    return {
+      group,
+      allowedHubTargetsForB: dedupeCidrs(hubTargets),
+      allowedMemberLanForA: dedupeCidrs(memberLan),
+      allowInterMember: group.allowInterMember,
+      enforceFirewallAcl: group.enforceFirewallAcl,
+      enableNatToLan: group.enableNatToLan,
+    };
+  }
+
+  // Standalone / legacy custom tunnel policy
+  const hubTargets: string[] = [];
+  if (tunnel.allowALanToB && nodeA) {
+    hubTargets.push(...nodeA.lanSubnets);
+  }
+  hubTargets.push(...tunnel.customAllowedBtoA);
+
+  const memberLan: string[] = [];
+  if (tunnel.allowBLanToA && nodeB && nodeB.role !== 'client') {
+    memberLan.push(...nodeB.lanSubnets);
+  }
+  memberLan.push(...tunnel.customAllowedAtoB);
+
+  return {
+    allowedHubTargetsForB: dedupeCidrs(hubTargets),
+    allowedMemberLanForA: dedupeCidrs(memberLan),
+    allowInterMember: tunnel.allowSpokeRoutingViaA,
+    enforceFirewallAcl: Boolean(tunnel.enforceFirewallAcl),
+    enableNatToLan: Boolean(tunnel.enableNatToLan),
+  };
+}
+
+/**
  * Computes all connected peer links, exact WireGuard AllowedIPs, and LAN static routes
- * for a given node, including inter-spoke routing propagated via a Hub node.
+ * for a given node, including group policy inheritance and inter-branch routing via Hub.
  */
 export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLinkView[] {
   const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
@@ -92,9 +189,12 @@ export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLink
     const isB = tunnel.nodeBId === node.id;
     if (!isA && !isB) continue;
 
-    const remoteNode = nodeMap.get(isA ? tunnel.nodeBId : tunnel.nodeAId);
+    const nodeA = nodeMap.get(tunnel.nodeAId);
+    const nodeB = nodeMap.get(tunnel.nodeBId);
+    const remoteNode = isA ? nodeB : nodeA;
     if (!remoteNode) continue;
 
+    const policy = resolveTunnelPolicy(tunnel, vault, nodeA, nodeB);
     const localSide: 'A' | 'B' = isA ? 'A' : 'B';
     const localVpsPort = isA ? tunnel.portA : tunnel.portB;
     const remoteVpsPort = isA ? tunnel.portB : tunnel.portA;
@@ -103,44 +203,33 @@ export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLink
     const lanRoutes: string[] = [];
 
     if (isA) {
-      // Local is Side A -> can reach Side B's LAN if allowed
-      if (tunnel.allowBLanToA) {
-        for (const cidr of remoteNode.lanSubnets) {
-          allowed.push(cidr);
-          lanRoutes.push(cidr);
-        }
-      }
-      for (const cidr of tunnel.customAllowedAtoB) {
+      // Local is Side A (Hub/Pusat) -> routes into Side B (only if Side B exposes a LAN)
+      for (const cidr of policy.allowedMemberLanForA) {
         allowed.push(cidr);
         lanRoutes.push(cidr);
       }
     } else {
-      // Local is Side B -> can reach Side A's LAN if allowed
-      if (tunnel.allowALanToB) {
-        for (const cidr of remoteNode.lanSubnets) {
-          allowed.push(cidr);
-          lanRoutes.push(cidr);
-        }
-      }
-      for (const cidr of tunnel.customAllowedBtoA) {
+      // Local is Side B (User/Cabang) -> allowed targets on Hub A
+      for (const cidr of policy.allowedHubTargetsForB) {
         allowed.push(cidr);
         lanRoutes.push(cidr);
       }
-      // Hub-and-Spoke propagation: if routing through Hub (Side A) is enabled,
-      // include VPN subnet and other spokes' LAN subnets connected to the same Hub A!
-      if (tunnel.allowSpokeRoutingViaA) {
+
+      // Inter-branch routing via Hub A (scoped to same group if grouped, or ungrouped peers)
+      if (policy.allowInterMember && nodeA) {
         if (isValidIPv4CIDR(vault.settings.vpnCidr)) {
           allowed.push(vault.settings.vpnCidr);
         }
         for (const otherTun of vault.tunnels) {
-          if (otherTun.id === tunnel.id) continue;
-          if (otherTun.nodeAId === remoteNode.id && otherTun.allowSpokeRoutingViaA && otherTun.allowBLanToA) {
-            const otherSpoke = nodeMap.get(otherTun.nodeBId);
-            if (otherSpoke && otherSpoke.id !== node.id) {
-              for (const cidr of otherSpoke.lanSubnets) {
-                allowed.push(cidr);
-                lanRoutes.push(cidr);
-              }
+          if (otherTun.id === tunnel.id || otherTun.nodeAId !== nodeA.id) continue;
+          if (policy.group && otherTun.groupId !== policy.group.id) continue;
+          const otherSpoke = nodeMap.get(otherTun.nodeBId);
+          if (!otherSpoke || otherSpoke.id === node.id) continue;
+          const otherPolicy = resolveTunnelPolicy(otherTun, vault, nodeA, otherSpoke);
+          if (otherPolicy.allowInterMember && otherPolicy.allowedMemberLanForA.length > 0) {
+            for (const cidr of otherPolicy.allowedMemberLanForA) {
+              allowed.push(cidr);
+              lanRoutes.push(cidr);
             }
           }
         }
@@ -155,6 +244,7 @@ export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLink
       remoteVpsPort,
       allowedIps: dedupeCidrs(allowed),
       remoteLanRoutes: dedupeCidrs(lanRoutes),
+      policy,
     });
   }
 

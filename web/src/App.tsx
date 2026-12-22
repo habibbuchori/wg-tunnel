@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
-import { ConfigExportModal } from './components/ConfigExportModal';
+import { ConfigExportModal, type ExportTab } from './components/ConfigExportModal';
 import { Layout, type NavTab } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
+import { GroupsPage } from './pages/GroupsPage';
 import { LoginPage } from './pages/LoginPage';
 import { NodesPage } from './pages/NodesPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -14,7 +15,7 @@ import type { NodeItem } from './types/vault';
 
 function readHashTab(): NavTab {
   const h = window.location.hash.replace(/^#\/?/, '');
-  if (h === 'nodes' || h === 'tunnels' || h === 'settings') return h;
+  if (h === 'groups' || h === 'nodes' || h === 'tunnels' || h === 'settings') return h;
   return 'dashboard';
 }
 
@@ -22,6 +23,7 @@ function MainApp() {
   const { loading, error, status, vault, refreshStatus } = useApp();
   const [activeTab, setActiveTab] = useState<NavTab>(readHashTab);
   const [exportNode, setExportNode] = useState<NodeItem | null>(null);
+  const [exportInitialTab, setExportInitialTab] = useState<ExportTab | undefined>(undefined);
 
   useEffect(() => {
     const onHash = () => setActiveTab(readHashTab());
@@ -74,21 +76,33 @@ function MainApp() {
     return <VaultUnlockPage />;
   }
 
+  const openExport = (node: NodeItem, initialTab?: ExportTab) => {
+    setExportInitialTab(initialTab);
+    setExportNode(node);
+  };
+
   return (
     <>
       <Layout activeTab={activeTab} onSelectTab={navigate}>
         {activeTab === 'dashboard' && (
-          <DashboardPage onNavigate={navigate} onExportNode={setExportNode} />
+          <DashboardPage onNavigate={navigate} onExportNode={(n) => openExport(n)} />
         )}
-        {activeTab === 'nodes' && <NodesPage onExportNode={setExportNode} />}
+        {activeTab === 'groups' && (
+          <GroupsPage onSyncHub={(hub) => openExport(hub, 'mikrotik_sync')} />
+        )}
+        {activeTab === 'nodes' && <NodesPage onExportNode={(n) => openExport(n)} />}
         {activeTab === 'tunnels' && <TunnelsPage />}
         {activeTab === 'settings' && <SettingsPage />}
       </Layout>
 
       <ConfigExportModal
         node={exportNode}
+        initialTab={exportInitialTab}
         vault={vault}
-        onClose={() => setExportNode(null)}
+        onClose={() => {
+          setExportNode(null);
+          setExportInitialTab(undefined);
+        }}
       />
     </>
   );

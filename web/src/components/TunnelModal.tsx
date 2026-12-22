@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, Shield, X } from 'lucide-react';
+import { Layers, RefreshCw, Shield, X } from 'lucide-react';
 import { generatePresharedKey, isValidWireGuardKey } from '../crypto/wireguardKeys';
-import { isValidIPv4CIDR } from '../generators/networkUtils';
+import { normalizeTargetCidr } from '../generators/networkUtils';
 import type { TunnelItem, VaultData } from '../types/vault';
 
 export interface TunnelFormInput {
+  groupId?: string;
   nodeAId: string;
   nodeBId: string;
   presharedKey: string;
@@ -13,6 +14,8 @@ export interface TunnelFormInput {
   allowSpokeRoutingViaA: boolean;
   customAllowedAtoB: string[];
   customAllowedBtoA: string[];
+  enforceFirewallAcl: boolean;
+  enableNatToLan: boolean;
   keepalive: number;
   description: string;
   customPortA?: number;
@@ -36,14 +39,19 @@ export function TunnelModal({
   onClose,
   onSave,
 }: TunnelModalProps) {
+  const groups = vault.groups ?? [];
+
+  const [groupId, setGroupId] = useState('');
   const [nodeAId, setNodeAId] = useState('');
   const [nodeBId, setNodeBId] = useState('');
   const [presharedKey, setPresharedKey] = useState('');
   const [allowALanToB, setAllowALanToB] = useState(true);
-  const [allowBLanToA, setAllowBLanToA] = useState(true);
+  const [allowBLanToA, setAllowBLanToA] = useState(false);
   const [allowSpokeRoutingViaA, setAllowSpokeRoutingViaA] = useState(false);
-  const [customAtoB, setCustomAtoB] = useState('');
-  const [customBtoA, setCustomBtoA] = useState('');
+  const [hubWhitelistRaw, setHubWhitelistRaw] = useState('');
+  const [memberExtraRaw, setMemberExtraRaw] = useState('');
+  const [enforceFirewallAcl, setEnforceFirewallAcl] = useState(true);
+  const [enableNatToLan, setEnableNatToLan] = useState(true);
   const [keepalive, setKeepalive] = useState(25);
   const [description, setDescription] = useState('');
   const [useCustomPorts, setUseCustomPorts] = useState(false);
@@ -56,28 +64,38 @@ export function TunnelModal({
     if (!open) return;
     setError(null);
     if (editingTunnel) {
+      setGroupId(editingTunnel.groupId ?? '');
       setNodeAId(editingTunnel.nodeAId);
       setNodeBId(editingTunnel.nodeBId);
       setPresharedKey(editingTunnel.presharedKey);
       setAllowALanToB(editingTunnel.allowALanToB);
       setAllowBLanToA(editingTunnel.allowBLanToA);
       setAllowSpokeRoutingViaA(editingTunnel.allowSpokeRoutingViaA);
-      setCustomAtoB(editingTunnel.customAllowedAtoB.join(', '));
-      setCustomBtoA(editingTunnel.customAllowedBtoA.join(', '));
+      setHubWhitelistRaw(editingTunnel.customAllowedBtoA.join(', '));
+      setMemberExtraRaw(editingTunnel.customAllowedAtoB.join(', '));
+      setEnforceFirewallAcl(Boolean(editingTunnel.enforceFirewallAcl));
+      setEnableNatToLan(Boolean(editingTunnel.enableNatToLan));
       setKeepalive(editingTunnel.keepalive || 25);
       setDescription(editingTunnel.description || '');
       setUseCustomPorts(false);
     } else {
-      const hub = vault.nodes.find((n) => n.role === 'hub') ?? vault.nodes[0];
+      const firstGroup = (vault.groups ?? [])[0];
+      const hub =
+        (firstGroup && vault.nodes.find((n) => n.id === firstGroup.hubNodeId)) ||
+        vault.nodes.find((n) => n.role === 'hub') ||
+        vault.nodes[0];
       const other = vault.nodes.find((n) => n.id !== hub?.id);
+      setGroupId(firstGroup?.id ?? '');
       setNodeAId(hub?.id ?? '');
       setNodeBId(other?.id ?? '');
       setPresharedKey(generatePresharedKey());
-      setAllowALanToB(true);
-      setAllowBLanToA(other?.role !== 'client');
+      setAllowALanToB(false);
+      setAllowBLanToA(other?.role === 'branch');
       setAllowSpokeRoutingViaA(other?.role === 'branch');
-      setCustomAtoB('');
-      setCustomBtoA('');
+      setHubWhitelistRaw('');
+      setMemberExtraRaw('');
+      setEnforceFirewallAcl(true);
+      setEnableNatToLan(other?.role !== 'branch');
       setKeepalive(vault.settings.defaultKeepalive || 25);
       setDescription('');
       setUseCustomPorts(false);
@@ -90,17 +108,27 @@ export function TunnelModal({
 
   const nodeA = vault.nodes.find((n) => n.id === nodeAId);
   const nodeB = vault.nodes.find((n) => n.id === nodeBId);
+  const selectedGroup = groups.find((g) => g.id === groupId);
+  const isNodeBEndUser = nodeB?.role === 'client';
+
+  const handleGroupChange = (newGroupId: string) => {
+    setGroupId(newGroupId);
+    const grp = groups.find((g) => g.id === newGroupId);
+    if (grp && !editingTunnel) {
+      setNodeAId(grp.hubNodeId);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
     if (!nodeAId || !nodeBId) {
-      setError('Pilih kedua node (Sisi A dan Sisi B).');
+      setError('Pilih kedua node (Gateway Pusat dan Anggota/User).');
       return;
     }
     if (nodeAId === nodeBId) {
-      setError('Sisi A dan Sisi B tidak boleh node yang sama.');
+      setError('Gateway Pusat dan Anggota tidak boleh node yang sama.');
       return;
     }
     if (!editingTunnel) {
@@ -120,18 +148,26 @@ export function TunnelModal({
       return;
     }
 
-    const parsedAtoB = customAtoB
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const parsedBtoA = customBtoA
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const c of [...parsedAtoB, ...parsedBtoA]) {
-      if (!isValidIPv4CIDR(c)) {
-        setError(`CIDR tambahan tidak valid: "${c}"`);
-        return;
+    const parsedHubWhitelist: string[] = [];
+    const parsedMemberExtra: string[] = [];
+    if (!selectedGroup) {
+      for (const raw of hubWhitelistRaw.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)) {
+        const norm = normalizeTargetCidr(raw);
+        if (!norm) {
+          setError(`Target lokal Pusat tidak valid: "${raw}" (contoh: 192.168.0.111 atau 192.168.0.0/23).`);
+          return;
+        }
+        parsedHubWhitelist.push(norm);
+      }
+      if (!isNodeBEndUser) {
+        for (const raw of memberExtraRaw.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean)) {
+          const norm = normalizeTargetCidr(raw);
+          if (!norm) {
+            setError(`Subnet lokal cabang tidak valid: "${raw}".`);
+            return;
+          }
+          parsedMemberExtra.push(norm);
+        }
       }
     }
 
@@ -158,14 +194,17 @@ export function TunnelModal({
     try {
       await onSave(
         {
+          groupId: selectedGroup?.id,
           nodeAId,
           nodeBId,
           presharedKey: presharedKey.trim(),
-          allowALanToB,
-          allowBLanToA,
-          allowSpokeRoutingViaA,
-          customAllowedAtoB: parsedAtoB,
-          customAllowedBtoA: parsedBtoA,
+          allowALanToB: selectedGroup ? selectedGroup.hubAccessMode === 'all_hub_lan' : allowALanToB,
+          allowBLanToA: selectedGroup ? selectedGroup.allowMemberLan : (!isNodeBEndUser && allowBLanToA),
+          allowSpokeRoutingViaA: selectedGroup ? selectedGroup.allowInterMember : allowSpokeRoutingViaA,
+          customAllowedAtoB: selectedGroup ? [] : parsedMemberExtra,
+          customAllowedBtoA: selectedGroup ? [] : parsedHubWhitelist,
+          enforceFirewallAcl: selectedGroup ? selectedGroup.enforceFirewallAcl : enforceFirewallAcl,
+          enableNatToLan: selectedGroup ? selectedGroup.enableNatToLan : enableNatToLan,
           keepalive: Number(keepalive) || 25,
           description: description.trim(),
           customPortA: pA,
@@ -186,11 +225,11 @@ export function TunnelModal({
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
         <div className="flex items-center justify-between mb-5">
           <div>
-            <h2 className="text-lg font-semibold text-zinc-100">
+            <h2 className="text-base font-semibold text-zinc-100">
               {editingTunnel ? 'Edit Policy Tunnel' : 'Buat Tunnel Blind UDP Relay'}
             </h2>
             <p className="text-xs text-zinc-400">
-              VPS mengalokasikan sepasang port UDP anonim (Port A ↔ Port B) tanpa mengetahui kunci WireGuard.
+              Pilih Grup Tunnel ala NetBird atau atur izin akses lokal Pusat & Cabang secara langsung.
             </p>
           </div>
           <button
@@ -209,16 +248,38 @@ export function TunnelModal({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Group Selector */}
+          {groups.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-2">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                <Layers className="w-3.5 h-3.5" />
+                Grup Tunnel (Izin Akses Otomatis)
+              </label>
+              <select
+                value={groupId}
+                onChange={(e) => handleGroupChange(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100"
+              >
+                <option value="">-- Custom (Atur Manual per Tunnel) --</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1">Sisi A (Pusat / Hub)</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Gateway Pusat (Sisi A)</label>
               <select
                 value={nodeAId}
                 disabled={Boolean(editingTunnel)}
                 onChange={(e) => setNodeAId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 disabled:opacity-60"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 disabled:opacity-60"
               >
-                <option value="">-- Pilih Node A --</option>
+                <option value="">-- Pilih Gateway --</option>
                 {vault.nodes.map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.name} ({n.tunnelIp} · {n.role.toUpperCase()})
@@ -228,14 +289,14 @@ export function TunnelModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1">Sisi B (Cabang / Client)</label>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">Anggota / Cabang / User (Sisi B)</label>
               <select
                 value={nodeBId}
                 disabled={Boolean(editingTunnel)}
                 onChange={(e) => setNodeBId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 disabled:opacity-60"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 disabled:opacity-60"
               >
-                <option value="">-- Pilih Node B --</option>
+                <option value="">-- Pilih Anggota --</option>
                 {vault.nodes.map((n) => (
                   <option key={n.id} value={n.id}>
                     {n.name} ({n.tunnelIp} · {n.role.toUpperCase()})
@@ -245,81 +306,125 @@ export function TunnelModal({
             </div>
           </div>
 
-          {/* Access Policy */}
-          <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-2.5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300 mb-1">
-              <Shield className="w-4 h-4" />
-              Policy Akses & Routing (AllowedIPs)
-            </div>
-
-            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={allowALanToB}
-                onChange={(e) => setAllowALanToB(e.target.checked)}
-                className="mt-0.5 accent-emerald-500"
-              />
-              <span>
-                Izinkan <strong>{nodeB?.name || 'Sisi B'}</strong> mengakses subnet LAN milik{' '}
-                <strong>{nodeA?.name || 'Sisi A'}</strong>{' '}
-                {nodeA && nodeA.lanSubnets.length > 0 && (
-                  <span className="font-mono text-emerald-400">({nodeA.lanSubnets.join(', ')})</span>
-                )}
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={allowBLanToA}
-                onChange={(e) => setAllowBLanToA(e.target.checked)}
-                className="mt-0.5 accent-emerald-500"
-              />
-              <span>
-                Izinkan <strong>{nodeA?.name || 'Sisi A'}</strong> mengakses subnet LAN milik{' '}
-                <strong>{nodeB?.name || 'Sisi B'}</strong>{' '}
-                {nodeB && nodeB.lanSubnets.length > 0 && (
-                  <span className="font-mono text-cyan-400">({nodeB.lanSubnets.join(', ')})</span>
-                )}
-              </span>
-            </label>
-
-            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={allowSpokeRoutingViaA}
-                onChange={(e) => setAllowSpokeRoutingViaA(e.target.checked)}
-                className="mt-0.5 accent-emerald-500"
-              />
-              <span>
-                Aktifkan <strong>Inter-Branch Routing via Hub A</strong> (propagasi subnet cabang lain & subnet VPN{' '}
-                <span className="font-mono">{vault.settings.vpnCidr}</span>)
-              </span>
-            </label>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Extra AllowedIPs (A → B)</label>
-                <input
-                  type="text"
-                  value={customAtoB}
-                  onChange={(e) => setCustomAtoB(e.target.value)}
-                  placeholder="opsional, misal 10.50.0.0/24"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-zinc-200"
-                />
+          {/* Access Policy: Inherited from Group OR Clean Custom Controls */}
+          {selectedGroup ? (
+            <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1.5 text-xs">
+              <div className="font-medium text-emerald-300 flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5" />
+                Mengikuti Policy Grup "{selectedGroup.name}"
               </div>
-              <div>
-                <label className="block text-[11px] text-zinc-400 mb-1">Extra AllowedIPs (B → A)</label>
-                <input
-                  type="text"
-                  value={customBtoA}
-                  onChange={(e) => setCustomBtoA(e.target.value)}
-                  placeholder="opsional, misal 0.0.0.0/0"
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-zinc-200"
-                />
+              <div className="text-zinc-300">
+                Akses Lokal Pusat:{' '}
+                <span className="font-mono text-emerald-300">
+                  {selectedGroup.hubAccessMode === 'specific_targets'
+                    ? selectedGroup.allowedHubTargets.join(', ')
+                    : selectedGroup.hubAccessMode === 'all_hub_lan'
+                    ? nodeA && nodeA.lanSubnets.length > 0
+                      ? nodeA.lanSubnets.join(', ')
+                      : 'Seluruh LAN Pusat'
+                    : `Hanya Gateway (${nodeA?.tunnelIp ?? '10.100.0.1'})`}
+                </span>
+              </div>
+              <div className="text-zinc-400">
+                Akses Lokal Anggota: {selectedGroup.allowMemberLan && !isNodeBEndUser ? 'Ya (Site-to-Site)' : 'Tidak (End-User)'} ·{' '}
+                {selectedGroup.enforceFirewallAcl ? 'Strict Firewall ACL' : 'Standard FW'} ·{' '}
+                {selectedGroup.enableNatToLan ? 'Auto-NAT LAN' : 'No NAT'}
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+                <Shield className="w-4 h-4 text-emerald-400" />
+                Izin Akses Lokal (Custom)
+              </div>
+
+              <div className="space-y-2">
+                <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowALanToB}
+                    onChange={(e) => setAllowALanToB(e.target.checked)}
+                    className="mt-0.5 accent-emerald-500"
+                  />
+                  <span>
+                    Izinkan <strong>{nodeB?.name || 'User/Cabang'}</strong> mengakses <strong>seluruh LAN Pusat</strong>{' '}
+                    {nodeA && nodeA.lanSubnets.length > 0 && (
+                      <span className="font-mono text-emerald-400">({nodeA.lanSubnets.join(', ')})</span>
+                    )}
+                  </span>
+                </label>
+
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Whitelist IP / Subnet Lokal Pusat untuk <strong>{nodeB?.name || 'User'}</strong> (mis. 192.168.0.111 — otomatis jadi /32)
+                  </label>
+                  <input
+                    type="text"
+                    value={hubWhitelistRaw}
+                    onChange={(e) => setHubWhitelistRaw(e.target.value)}
+                    placeholder="Contoh: 192.168.0.111, 192.168.0.115"
+                    className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-emerald-300"
+                  />
+                </div>
+              </div>
+
+              {!isNodeBEndUser && (
+                <div className="pt-2 border-t border-zinc-800 space-y-2">
+                  <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowBLanToA}
+                      onChange={(e) => setAllowBLanToA(e.target.checked)}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <span>
+                      Izinkan Pusat mengakses <strong>LAN milik Cabang {nodeB?.name || 'MikroTik'}</strong>{' '}
+                      {nodeB && nodeB.lanSubnets.length > 0 && (
+                        <span className="font-mono text-sky-400">({nodeB.lanSubnets.join(', ')})</span>
+                      )}
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowSpokeRoutingViaA}
+                      onChange={(e) => setAllowSpokeRoutingViaA(e.target.checked)}
+                      className="mt-0.5 accent-emerald-500"
+                    />
+                    <span>Izinkan Inter-Branch Routing lewat Pusat ({vault.settings.vpnCidr})</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={memberExtraRaw}
+                    onChange={(e) => setMemberExtraRaw(e.target.value)}
+                    placeholder="Subnet tambahan di belakang Cabang (opsional)"
+                    className="w-full px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-mono text-zinc-300"
+                  />
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-zinc-800 space-y-2">
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enforceFirewallAcl}
+                    onChange={(e) => setEnforceFirewallAcl(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Terapkan Strict Firewall ACL di MikroTik Pusat (blokir IP lokal lain)
+                </label>
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={enableNatToLan}
+                    onChange={(e) => setEnableNatToLan(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Aktifkan Auto-NAT Masquerade ke target lokal Pusat
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* PSK & Keepalive */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -338,7 +443,7 @@ export function TunnelModal({
                 type="text"
                 value={presharedKey}
                 onChange={(e) => setPresharedKey(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-amber-300"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-amber-300"
               />
             </div>
 
@@ -350,21 +455,21 @@ export function TunnelModal({
                 max={120}
                 value={keepalive}
                 onChange={(e) => setKeepalive(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm font-mono text-zinc-100"
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm font-mono text-zinc-100"
               />
             </div>
           </div>
 
           {!editingTunnel && (
             <div className="space-y-2">
-              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={useCustomPorts}
                   onChange={(e) => setUseCustomPorts(e.target.checked)}
                   className="accent-emerald-500"
                 />
-                Tentukan Port UDP VPS secara manual (default: alokasi otomatis dari {portRange.min}-{portRange.max})
+                Tentukan Port UDP VPS secara manual (default otomatis {portRange.min}-{portRange.max})
               </label>
               {useCustomPorts && (
                 <div className="grid grid-cols-2 gap-3">
@@ -373,14 +478,14 @@ export function TunnelModal({
                     placeholder={`Port A (${portRange.min}-${portRange.max})`}
                     value={customPortA}
                     onChange={(e) => setCustomPortA(e.target.value)}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
+                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100"
                   />
                   <input
                     type="number"
                     placeholder={`Port B (${portRange.min}-${portRange.max})`}
                     value={customPortB}
                     onChange={(e) => setCustomPortB(e.target.value)}
-                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-mono text-zinc-100"
+                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100"
                   />
                 </div>
               )}
@@ -388,13 +493,13 @@ export function TunnelModal({
           )}
 
           <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1">Deskripsi (Opsional)</label>
+            <label className="block text-xs font-medium text-zinc-400 mb-1">Deskripsi (Opsional)</label>
             <input
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Contoh: Site-to-site Pusat ↔ Cabang Surabaya"
-              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100"
+              placeholder="Keterangan singkat tunnel"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100"
             />
           </div>
 
@@ -402,16 +507,16 @@ export function TunnelModal({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg text-sm font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+              className="px-4 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
             >
-              {submitting ? 'Mengalokasikan Relay...' : editingTunnel ? 'Simpan Policy' : 'Buat Tunnel & Aktifkan Relay'}
+              {submitting ? 'Menyimpan...' : editingTunnel ? 'Simpan Policy' : 'Buat Tunnel & Aktifkan'}
             </button>
           </div>
         </form>

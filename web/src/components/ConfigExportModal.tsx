@@ -13,15 +13,16 @@ import {
 import { computeNodePeerLinks } from '../generators/networkUtils';
 import type { NodeItem, VaultData } from '../types/vault';
 
-type ExportTab = 'mikrotik_full' | 'mikrotik_sync' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
+export type ExportTab = 'mikrotik_full' | 'mikrotik_sync' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
 
 interface ConfigExportModalProps {
   node: NodeItem | null;
+  initialTab?: ExportTab;
   vault: VaultData;
   onClose: () => void;
 }
 
-export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalProps) {
+export function ConfigExportModal({ node, initialTab, vault, onClose }: ConfigExportModalProps) {
   const defaultTab: ExportTab =
     node?.platform === 'wg_client'
       ? 'client_conf'
@@ -44,17 +45,21 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
 
   useEffect(() => {
     if (!node) return;
-    setTab(
-      node.platform === 'wg_client'
-        ? 'client_conf'
-        : node.platform === 'linux_server'
-        ? 'linux_server'
-        : 'mikrotik_full',
-    );
+    if (initialTab) {
+      setTab(initialTab);
+    } else {
+      setTab(
+        node.platform === 'wg_client'
+          ? 'client_conf'
+          : node.platform === 'linux_server'
+          ? 'linux_server'
+          : 'mikrotik_full',
+      );
+    }
     setIfaceName(node.role === 'hub' ? 'wg-pusat' : 'wg-cabang');
     setSelectedTunnelId(links[0]?.tunnel.id ?? '');
     setCopied(false);
-  }, [node, links]);
+  }, [node, initialTab, links]);
 
   const content = useMemo(() => {
     if (!node) return '';
@@ -69,6 +74,8 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
       case 'mikrotik_sync':
         return generateMikroTikPeersSyncScript(node, vault, {
           interfaceName: ifaceName,
+          includeFirewall,
+          includeMasquerade,
           idempotent,
         });
       case 'mikrotik_inc': {
@@ -76,6 +83,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
         if (!tun) return '# Belum ada tunnel terhubung ke node ini.';
         return generateMikroTikIncrementalPeerScript(node, tun, vault, {
           interfaceName: ifaceName,
+          includeFirewall,
           idempotent,
         });
       }
@@ -183,7 +191,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
           {(
             [
               ['mikrotik_full', 'MikroTik Full (.rsc)'],
-              ['mikrotik_sync', 'MikroTik Sync Semua Peer'],
+              ['mikrotik_sync', 'MikroTik Sync Peers & ACL'],
               ['mikrotik_inc', 'MikroTik Tambah 1 Peer'],
               ['client_conf', 'WireGuard Client (.conf + QR)'],
               ['linux_server', 'Linux Server (wg0.conf)'],
@@ -225,7 +233,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
               />
               Mode Idempotent (Aman Paste Ulang)
             </label>
-            {tab === 'mikrotik_full' && (
+            {(tab === 'mikrotik_full' || tab === 'mikrotik_sync') && (
               <>
                 <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer">
                   <input
@@ -234,7 +242,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
                     onChange={(e) => setIncludeFirewall(e.target.checked)}
                     className="accent-emerald-500"
                   />
-                  Firewall (Input + Forward)
+                  Firewall ACL & Auto-NAT
                 </label>
                 <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer">
                   <input
@@ -243,7 +251,7 @@ export function ConfigExportModal({ node, vault, onClose }: ConfigExportModalPro
                     onChange={(e) => setIncludeMasquerade(e.target.checked)}
                     className="accent-emerald-500"
                   />
-                  NAT Masquerade
+                  NAT Outbound WG
                 </label>
               </>
             )}
