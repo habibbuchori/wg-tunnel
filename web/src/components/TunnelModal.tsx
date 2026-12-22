@@ -106,8 +106,13 @@ export function TunnelModal({
 
   if (!open) return null;
 
-  const nodeA = vault.nodes.find((n) => n.id === nodeAId);
-  const nodeB = vault.nodes.find((n) => n.id === nodeBId);
+  const hubs = vault.nodes.filter((n) => n.role === 'hub');
+  const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
+  const nodeA = nodeMap.get(nodeAId);
+  const nodeB = nodeMap.get(nodeBId);
+  const availableGroups = editingTunnel
+    ? groups.filter((g) => g.hubNodeId === nodeAId)
+    : groups;
   const selectedGroup = groups.find((g) => g.id === groupId);
   const isNodeBEndUser = nodeB?.role === 'client';
 
@@ -249,7 +254,7 @@ export function TunnelModal({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Group Selector */}
-          {groups.length > 0 && (
+          {(availableGroups.length > 0 || (editingTunnel && groupId)) && (
             <div className="p-3.5 rounded-xl bg-zinc-950/90 border border-zinc-800 space-y-2">
               <label className="flex items-center gap-1.5 text-xs font-medium text-emerald-400">
                 <Layers className="w-3.5 h-3.5" />
@@ -261,11 +266,14 @@ export function TunnelModal({
                 className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-100"
               >
                 <option value="">-- Custom (Atur Manual per Tunnel) --</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
+                {availableGroups.map((g) => {
+                  const hubName = nodeMap.get(g.hubNodeId)?.name ?? 'Hub';
+                  return (
+                    <option key={g.id} value={g.id}>
+                      {hubs.length > 1 ? `${g.name} — Gateway: ${hubName}` : g.name}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
@@ -276,7 +284,13 @@ export function TunnelModal({
               <select
                 value={nodeAId}
                 disabled={Boolean(editingTunnel)}
-                onChange={(e) => setNodeAId(e.target.value)}
+                onChange={(e) => {
+                  const nextNodeAId = e.target.value;
+                  setNodeAId(nextNodeAId);
+                  if (selectedGroup && selectedGroup.hubNodeId !== nextNodeAId) {
+                    setGroupId('');
+                  }
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 disabled:opacity-60"
               >
                 <option value="">-- Pilih Gateway --</option>

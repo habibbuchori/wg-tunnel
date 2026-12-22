@@ -10,7 +10,7 @@ import {
   generateLinuxServerConf,
   generateWireGuardClientConf,
 } from '../generators/wireguardConf';
-import { computeNodePeerLinks } from '../generators/networkUtils';
+import { computeNodePeerLinks, detectAllowedIpConflicts } from '../generators/networkUtils';
 import type { NodeItem, VaultData } from '../types/vault';
 
 export type ExportTab = 'mikrotik_full' | 'mikrotik_sync' | 'mikrotik_inc' | 'client_conf' | 'linux_server';
@@ -42,6 +42,7 @@ export function ConfigExportModal({ node, initialTab, vault, onClose }: ConfigEx
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
 
   const links = useMemo(() => (node ? computeNodePeerLinks(node, vault) : []), [node, vault]);
+  const conflicts = useMemo(() => detectAllowedIpConflicts(links), [links]);
 
   useEffect(() => {
     if (!node) return;
@@ -183,6 +184,25 @@ export function ConfigExportModal({ node, initialTab, vault, onClose }: ConfigEx
             <span>
               <strong>Node ini belum memiliki tunnel/peer!</strong> Hubungkan node ini lewat menu <strong>Tunnels & Blind Relay</strong> terlebih dahulu (atau aktifkan opsi auto-hubungkan saat menambah Cabang/Client) agar Anda tidak perlu copy ulang script 2 kali.
             </span>
+          </div>
+        )}
+
+        {conflicts.length > 0 && (
+          <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-semibold text-amber-200">
+                Peringatan Bentrok AllowedIPs pada Multi-Peer:
+              </div>
+              {conflicts.map((c) => (
+                <div key={c.cidr} className="font-mono text-[11px] text-amber-100/90">
+                  • {c.cidr} muncul di: {c.peerNames.join(' & ')}
+                </div>
+              ))}
+              <div className="text-amber-200/80">
+                WireGuard tidak mengizinkan subnet <code>AllowedIPs</code> yang sama pada 2 peer dalam 1 profil. Gunakan subnet LAN berbeda atau buat 2 node client terpisah (mis. <code>HP-Kantor</code> &amp; <code>HP-Rumah</code>).
+              </div>
+            </div>
           </div>
         )}
 

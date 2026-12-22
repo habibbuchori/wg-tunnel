@@ -9,6 +9,7 @@ interface GroupModalProps {
   open: boolean;
   editingGroup: AccessGroup | null;
   preset: GroupPreset;
+  defaultHubId?: string;
   vault: VaultData;
   onClose: () => void;
   onSave: (group: AccessGroup) => Promise<void>;
@@ -18,6 +19,7 @@ export function GroupModal({
   open,
   editingGroup,
   preset,
+  defaultHubId,
   vault,
   onClose,
   onSave,
@@ -40,6 +42,10 @@ export function GroupModal({
     if (!open) return;
     setError(null);
     const defaultHub = vault.nodes.find((n) => n.role === 'hub');
+    const initialHubId =
+      (defaultHubId && vault.nodes.some((n) => n.role === 'hub' && n.id === defaultHubId)
+        ? defaultHubId
+        : defaultHub?.id) ?? '';
     if (editingGroup) {
       setName(editingGroup.name);
       setHubNodeId(editingGroup.hubNodeId);
@@ -52,7 +58,7 @@ export function GroupModal({
       setDescription(editingGroup.description || '');
     } else if (preset === 'branch_mikrotik') {
       setName('Cabang MikroTik');
-      setHubNodeId(defaultHub?.id ?? '');
+      setHubNodeId(initialHubId);
       setHubAccessMode('all_hub_lan');
       setTargetsRaw('');
       setAllowMemberLan(true);
@@ -62,7 +68,7 @@ export function GroupModal({
       setDescription('Site-to-site antar MikroTik Cabang & Pusat');
     } else {
       setName(preset === 'end_user_whitelist' ? 'Staff Remote' : '');
-      setHubNodeId(defaultHub?.id ?? '');
+      setHubNodeId(initialHubId);
       setHubAccessMode('specific_targets');
       setTargetsRaw('');
       setAllowMemberLan(false);
@@ -75,7 +81,7 @@ export function GroupModal({
           : '',
       );
     }
-  }, [open, editingGroup, preset, vault]);
+  }, [open, editingGroup, preset, defaultHubId, vault]);
 
   if (!open) return null;
 

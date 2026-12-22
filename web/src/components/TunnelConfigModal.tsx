@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Download, QrCode, ShieldCheck, Terminal, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Download, QrCode, ShieldCheck, Terminal, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import {
   generateMikroTikFullScript,
@@ -9,6 +9,7 @@ import {
   generateLinuxServerConf,
   generateWireGuardClientConf,
 } from '../generators/wireguardConf';
+import { computeNodePeerLinks, detectAllowedIpConflicts } from '../generators/networkUtils';
 import type { NodeItem, TunnelItem, VaultData } from '../types/vault';
 
 interface TunnelConfigModalProps {
@@ -43,6 +44,9 @@ function SideConfigCard({
     setIfaceName(node.role === 'hub' ? 'wg-pusat' : 'wg-cabang');
     setCopied(false);
   }, [node.id, node.role, tunnel.id, defaultIncremental]);
+
+  const links = useMemo(() => computeNodePeerLinks(node, vault), [node, vault]);
+  const conflicts = useMemo(() => detectAllowedIpConflicts(links), [links]);
 
   const content = useMemo(() => {
     if (node.platform === 'wg_client') {
@@ -157,7 +161,7 @@ function SideConfigCard({
             title="Nama interface WireGuard di MikroTik"
             className="w-24 px-2 py-1 rounded bg-zinc-900 border border-zinc-700 font-mono text-zinc-200"
           />
-          {mkMode === 'full' && (
+          {(mkMode === 'full' || node.role === 'hub') && (
             <label className="flex items-center gap-1 text-zinc-300 cursor-pointer">
               <input
                 type="checkbox"
@@ -168,6 +172,16 @@ function SideConfigCard({
               Firewall
             </label>
           )}
+        </div>
+      )}
+
+      {conflicts.length > 0 && (
+        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-start gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            <strong>Bentrok AllowedIPs:</strong>{' '}
+            {conflicts.map((c) => `${c.cidr} (${c.peerNames.join(' & ')})`).join('; ')}. Gunakan subnet LAN berbeda atau buat 2 node client terpisah agar profil WireGuard tidak konflik.
+          </span>
         </div>
       )}
 

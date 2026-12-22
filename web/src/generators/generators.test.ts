@@ -8,7 +8,9 @@ import {
 import { generateLinuxServerConf, generateWireGuardClientConf } from './wireguardConf';
 import {
   allocateNextTunnelIp,
+  computeNodePeerLinks,
   computeRelayRates,
+  detectAllowedIpConflicts,
   formatBitrateOrBps,
   normalizeTargetCidr,
 } from './networkUtils';
@@ -345,5 +347,215 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
     expect(dropPos).toBeGreaterThan(-1);
     expect(allowPos).toBeGreaterThan(dropPos);
     expect(inputPos).toBeGreaterThan(allowPos);
+  });
+
+  it('isolates Multi-Hub groups (Kantor + Rumah) in 1 vault and detects duplicate AllowedIPs conflicts', () => {
+    const multiHubVault: VaultData = {
+      schemaVersion: 1,
+      settings: {
+        vpsPublicHost: '203.0.113.10',
+        vpnCidr: '10.100.0.0/24',
+        defaultDns: '',
+        defaultKeepalive: 25,
+      },
+      nodes: [
+        {
+          id: 'hub-kantor',
+          name: 'mikrotik-pusat',
+          role: 'hub',
+          platform: 'mikrotik_v7',
+          tunnelIp: '10.100.0.1',
+          lanSubnets: ['192.168.0.0/23'],
+          listenPort: 51820,
+          publicKey: 'KANTOR_HUB_PUB_KEY_AAAAAAAAAAAAAAAAAAAAAAAA=',
+          privateKey: 'KANTOR_HUB_PRIV_KEY_BBBBBBBBBBBBBBBBBBBBBBB=',
+          storePrivateKey: true,
+          notes: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'hub-rumah',
+          name: 'mikrotik-rumah',
+          role: 'hub',
+          platform: 'mikrotik_v7',
+          tunnelIp: '10.100.0.10',
+          lanSubnets: ['192.168.10.0/24'],
+          listenPort: 51820,
+          publicKey: 'RUMAH_HUB_PUB_KEY_AAAAAAAAAAAAAAAAAAAAAAAAA=',
+          privateKey: 'RUMAH_HUB_PRIV_KEY_BBBBBBBBBBBBBBBBBBBBBBBB=',
+          storePrivateKey: true,
+          notes: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'branch-a',
+          name: 'mikrotik-cabang-a',
+          role: 'branch',
+          platform: 'mikrotik_v7',
+          tunnelIp: '10.100.0.3',
+          lanSubnets: ['192.168.20.0/24'],
+          listenPort: 51820,
+          publicKey: 'CABANG_A_PUB_KEY_AAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          privateKey: 'CABANG_A_PRIV_KEY_BBBBBBBBBBBBBBBBBBBBBBBBB=',
+          storePrivateKey: true,
+          notes: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'hp-habib',
+          name: 'HP-Habib',
+          role: 'client',
+          platform: 'wg_client',
+          tunnelIp: '10.100.0.2',
+          lanSubnets: [],
+          listenPort: 51820,
+          publicKey: 'HP_HABIB_PUB_KEY_AAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          privateKey: 'HP_HABIB_PRIV_KEY_BBBBBBBBBBBBBBBBBBBBBBBBB=',
+          storePrivateKey: true,
+          notes: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      groups: [
+        {
+          id: 'grp-kantor-cabang',
+          name: 'Kantor-Cabang',
+          hubNodeId: 'hub-kantor',
+          hubAccessMode: 'all_hub_lan',
+          allowedHubTargets: [],
+          allowMemberLan: true,
+          allowInterMember: true,
+          enforceFirewallAcl: true,
+          enableNatToLan: false,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'grp-kantor-users',
+          name: 'Kantor-Users',
+          hubNodeId: 'hub-kantor',
+          hubAccessMode: 'specific_targets',
+          allowedHubTargets: ['192.168.0.111/32'],
+          allowMemberLan: false,
+          allowInterMember: false,
+          enforceFirewallAcl: true,
+          enableNatToLan: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'grp-akses-rumah',
+          name: 'Akses-Rumah',
+          hubNodeId: 'hub-rumah',
+          hubAccessMode: 'all_hub_lan',
+          allowedHubTargets: [],
+          allowMemberLan: false,
+          allowInterMember: false,
+          enforceFirewallAcl: true,
+          enableNatToLan: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      tunnels: [
+        {
+          id: 'tun-kantor-cabang',
+          relayId: 'rel-kc',
+          groupId: 'grp-kantor-cabang',
+          nodeAId: 'hub-kantor',
+          nodeBId: 'branch-a',
+          portA: 40000,
+          portB: 45000,
+          presharedKey: 'PSK_KC_111111111111111111111111111111111111=',
+          allowALanToB: true,
+          allowBLanToA: true,
+          allowSpokeRoutingViaA: true,
+          customAllowedAtoB: [],
+          customAllowedBtoA: [],
+          keepalive: 25,
+          enabled: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'tun-kantor-hp',
+          relayId: 'rel-khp',
+          groupId: 'grp-kantor-users',
+          nodeAId: 'hub-kantor',
+          nodeBId: 'hp-habib',
+          portA: 40001,
+          portB: 45001,
+          presharedKey: 'PSK_KH_222222222222222222222222222222222222=',
+          allowALanToB: false,
+          allowBLanToA: false,
+          allowSpokeRoutingViaA: false,
+          customAllowedAtoB: [],
+          customAllowedBtoA: [],
+          keepalive: 25,
+          enabled: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'tun-rumah-hp',
+          relayId: 'rel-rhp',
+          groupId: 'grp-akses-rumah',
+          nodeAId: 'hub-rumah',
+          nodeBId: 'hp-habib',
+          portA: 40002,
+          portB: 45002,
+          presharedKey: 'PSK_RH_333333333333333333333333333333333333=',
+          allowALanToB: true,
+          allowBLanToA: false,
+          allowSpokeRoutingViaA: false,
+          customAllowedAtoB: [],
+          customAllowedBtoA: [],
+          keepalive: 25,
+          enabled: true,
+          description: '',
+          createdAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+    };
+
+    const hpNode = multiHubVault.nodes[3];
+    const hpConf = generateWireGuardClientConf(hpNode, multiHubVault);
+    expect(hpConf).toContain('Endpoint = 203.0.113.10:45001');
+    expect(hpConf).toContain('AllowedIPs = 10.100.0.1/32, 192.168.0.111/32');
+    expect(hpConf).toContain('Endpoint = 203.0.113.10:45002');
+    expect(hpConf).toContain('AllowedIPs = 10.100.0.10/32, 192.168.10.0/24');
+    expect(detectAllowedIpConflicts(computeNodePeerLinks(hpNode, multiHubVault))).toEqual([]);
+
+    const kantorSync = generateMikroTikPeersSyncScript(multiHubVault.nodes[0], multiHubVault);
+    expect(kantorSync).toContain('list="WGP-MEM-KANTOR-CABANG"');
+    expect(kantorSync).toContain('list="WGP-MEM-KANTOR-USERS"');
+    expect(kantorSync).not.toContain('WGP-MEM-AKSES-RUMAH');
+    expect(kantorSync).not.toContain('192.168.10.0/24');
+
+    const rumahSync = generateMikroTikPeersSyncScript(multiHubVault.nodes[1], multiHubVault);
+    expect(rumahSync).toContain('list="WGP-MEM-AKSES-RUMAH"');
+    expect(rumahSync).toContain('192.168.10.0/24');
+    expect(rumahSync).not.toContain('WGP-MEM-KANTOR-CABANG');
+    expect(rumahSync).not.toContain('WGP-MEM-KANTOR-USERS');
+    expect(rumahSync).not.toContain('192.168.0.111/32');
+
+    // Overlapping identical LAN subnet across both Hubs triggers conflict warning on client
+    const overlapVault: VaultData = {
+      ...multiHubVault,
+      nodes: multiHubVault.nodes.map((n) =>
+        n.id === 'hub-kantor' || n.id === 'hub-rumah'
+          ? { ...n, lanSubnets: ['192.168.1.0/24'] }
+          : n,
+      ),
+      groups: (multiHubVault.groups ?? []).map((g) =>
+        g.id === 'grp-kantor-users'
+          ? { ...g, hubAccessMode: 'all_hub_lan', allowedHubTargets: [] }
+          : g,
+      ),
+    };
+    const conflicts = detectAllowedIpConflicts(computeNodePeerLinks(overlapVault.nodes[3], overlapVault));
+    expect(conflicts).toEqual([
+      { cidr: '192.168.1.0/24', peerNames: ['mikrotik-pusat', 'mikrotik-rumah'] },
+    ]);
   });
 });

@@ -32,11 +32,20 @@ export function TunnelsPage() {
   const [deletingTunnel, setDeletingTunnel] = useState<TunnelItem | null>(null);
   const [probingTunnel, setProbingTunnel] = useState<TunnelItem | null>(null);
   const [configTunnel, setConfigTunnel] = useState<TunnelItem | null>(null);
+  const [hubFilter, setHubFilter] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!vault) return null;
 
+  const hubs = vault.nodes.filter((n) => n.role === 'hub');
+  const activeHubFilter = hubFilter !== 'all' && hubs.some((h) => h.id === hubFilter) ? hubFilter : 'all';
+  const filteredTunnels =
+    activeHubFilter === 'all'
+      ? vault.tunnels
+      : vault.tunnels.filter(
+          (t) => t.nodeAId === activeHubFilter || t.nodeBId === activeHubFilter,
+        );
   const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
   const relayMap = new Map(relays.map((r) => [r.id, r]));
   const groupMap = new Map((vault.groups ?? []).map((g) => [g.id, g]));
@@ -190,6 +199,44 @@ export function TunnelsPage() {
         </div>
       )}
 
+      {hubs.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-zinc-500">Filter Gateway:</span>
+          <div className="inline-flex flex-wrap p-1 rounded-lg bg-zinc-900 border border-zinc-800/80 gap-1">
+            <button
+              type="button"
+              onClick={() => setHubFilter('all')}
+              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                activeHubFilter === 'all'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Semua Gateway ({vault.tunnels.length})
+            </button>
+            {hubs.map((h) => {
+              const count = vault.tunnels.filter(
+                (t) => t.nodeAId === h.id || t.nodeBId === h.id,
+              ).length;
+              return (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => setHubFilter(h.id)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    activeHubFilter === h.id
+                      ? 'bg-zinc-800 text-emerald-300'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {h.name} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {vault.tunnels.length === 0 ? (
         <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-12 text-center">
           <Cable className="w-8 h-8 text-zinc-600 mx-auto mb-3" />
@@ -198,9 +245,19 @@ export function TunnelsPage() {
             Setiap tunnel mengalokasikan sepasang port UDP di VPS untuk meneruskan paket WireGuard terenkripsi E2EE.
           </p>
         </div>
+      ) : filteredTunnels.length === 0 ? (
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-10 text-center">
+          <Cable className="w-7 h-7 text-zinc-600 mx-auto mb-2.5" />
+          <p className="text-zinc-300 font-medium text-sm">
+            Belum ada tunnel terhubung ke {nodeMap.get(activeHubFilter)?.name ?? 'gateway ini'}
+          </p>
+          <p className="text-xs text-zinc-500 mt-1">
+            Klik <strong>Buat Tunnel</strong> untuk menghubungkan Cabang atau Client ke gateway ini.
+          </p>
+        </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
-          {vault.tunnels.map((tun) => {
+          {filteredTunnels.map((tun) => {
             const nodeA = nodeMap.get(tun.nodeAId);
             const nodeB = nodeMap.get(tun.nodeBId);
             const rel = relayMap.get(tun.relayId);

@@ -345,17 +345,21 @@ export function NodeModal({ open, editingNode, vault, onClose, onSave }: NodeMod
                         onChange={(e) => setSelectedGroupId(e.target.value)}
                         className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-zinc-100"
                       >
-                        {groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name} (
-                            {g.hubAccessMode === 'specific_targets'
-                              ? `Whitelist: ${g.allowedHubTargets.join(', ')}`
-                              : g.hubAccessMode === 'all_hub_lan'
-                              ? 'Seluruh LAN Pusat'
-                              : 'Hanya Gateway'}
-                            )
-                          </option>
-                        ))}
+                        {groups.map((g) => {
+                          const hubName = vault.nodes.find((n) => n.id === g.hubNodeId)?.name ?? 'Hub';
+                          const hubTag = hubs.length > 1 ? ` [${hubName}]` : '';
+                          return (
+                            <option key={g.id} value={g.id}>
+                              {g.name}{hubTag} (
+                              {g.hubAccessMode === 'specific_targets'
+                                ? `Whitelist: ${g.allowedHubTargets.join(', ')}`
+                                : g.hubAccessMode === 'all_hub_lan'
+                                ? 'Seluruh LAN Pusat'
+                                : 'Hanya Gateway'}
+                              )
+                            </option>
+                          );
+                        })}
                         <option value="">-- Custom (Tanpa Grup) --</option>
                       </select>
                     </div>

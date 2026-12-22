@@ -251,6 +251,41 @@ export function computeNodePeerLinks(node: NodeItem, vault: VaultData): PeerLink
   return links;
 }
 
+export interface AllowedIpConflict {
+  cidr: string;
+  peerNames: string[];
+}
+
+/**
+ * Detects duplicate AllowedIPs CIDRs across multiple WireGuard peers on the same node
+ * (e.g. a single mobile client connected to two Hubs that advertise the same LAN subnet).
+ */
+export function detectAllowedIpConflicts(links: PeerLinkView[]): AllowedIpConflict[] {
+  if (links.length < 2) return [];
+  const cidrToPeers = new Map<string, string[]>();
+
+  for (const link of links) {
+    const peerName = link.remoteNode.name;
+    for (const rawCidr of link.allowedIps) {
+      const cidr = rawCidr.trim();
+      if (!cidr) continue;
+      const peers = cidrToPeers.get(cidr) ?? [];
+      if (!peers.includes(peerName)) {
+        peers.push(peerName);
+      }
+      cidrToPeers.set(cidr, peers);
+    }
+  }
+
+  const conflicts: AllowedIpConflict[] = [];
+  for (const [cidr, peerNames] of cidrToPeers.entries()) {
+    if (peerNames.length > 1) {
+      conflicts.push({ cidr, peerNames });
+    }
+  }
+  return conflicts;
+}
+
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

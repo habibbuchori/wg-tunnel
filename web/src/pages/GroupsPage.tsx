@@ -23,6 +23,7 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<AccessGroup | null>(null);
   const [preset, setPreset] = useState<GroupPreset>(null);
+  const [hubFilter, setHubFilter] = useState<string>('all');
   const [deletingGroup, setDeletingGroup] = useState<AccessGroup | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +32,11 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
 
   const groups = vault.groups ?? [];
   const hubs = vault.nodes.filter((n) => n.role === 'hub');
+  const activeHubFilter = hubFilter !== 'all' && hubs.some((h) => h.id === hubFilter) ? hubFilter : 'all';
+  const filteredGroups =
+    activeHubFilter === 'all'
+      ? groups
+      : groups.filter((g) => g.hubNodeId === activeHubFilter);
   const nodeMap = new Map(vault.nodes.map((n) => [n.id, n]));
   const relayMap = new Map(relays.map((r) => [r.id, r]));
 
@@ -108,6 +114,42 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
         </div>
       )}
 
+      {hubs.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-zinc-500">Filter Gateway:</span>
+          <div className="inline-flex flex-wrap p-1 rounded-lg bg-zinc-900 border border-zinc-800/80 gap-1">
+            <button
+              type="button"
+              onClick={() => setHubFilter('all')}
+              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                activeHubFilter === 'all'
+                  ? 'bg-zinc-800 text-zinc-100'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Semua Gateway ({groups.length})
+            </button>
+            {hubs.map((h) => {
+              const count = groups.filter((g) => g.hubNodeId === h.id).length;
+              return (
+                <button
+                  key={h.id}
+                  type="button"
+                  onClick={() => setHubFilter(h.id)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                    activeHubFilter === h.id
+                      ? 'bg-zinc-800 text-emerald-300'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {h.name} ({count})
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {groups.length === 0 ? (
         <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-8 sm:p-10 text-center space-y-5">
           <div>
@@ -138,9 +180,26 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
             </div>
           )}
         </div>
+      ) : filteredGroups.length === 0 ? (
+        <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-8 text-center space-y-3">
+          <p className="text-sm font-medium text-zinc-200">
+            Belum ada Grup Tunnel untuk gateway {nodeMap.get(activeHubFilter)?.name ?? 'ini'}
+          </p>
+          <p className="text-xs text-zinc-500">
+            Klik tombol di bawah untuk membuat grup khusus gateway ini.
+          </p>
+          <button
+            type="button"
+            onClick={() => openCreate(null)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Buat Grup untuk {nodeMap.get(activeHubFilter)?.name ?? 'Gateway'}
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {groups.map((grp) => {
+          {filteredGroups.map((grp) => {
             const hub = nodeMap.get(grp.hubNodeId);
             const memberTunnels = vault.tunnels.filter((t) => t.groupId === grp.id);
 
@@ -286,6 +345,7 @@ export function GroupsPage({ onSyncHub }: GroupsPageProps) {
         open={modalOpen}
         editingGroup={editingGroup}
         preset={preset}
+        defaultHubId={activeHubFilter !== 'all' ? activeHubFilter : undefined}
         vault={vault}
         onClose={() => setModalOpen(false)}
         onSave={handleSaveGroup}
