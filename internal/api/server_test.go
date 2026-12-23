@@ -386,7 +386,13 @@ func TestVPSHubModeSetupSyncAndSwitchBackToZeroKnowledge(t *testing.T) {
 		t.Fatalf("unexpected hub sync status: %+v", syncOut)
 	}
 
-	// Switch back to zero_knowledge -> must stop hub, clear hub keys from SQLite, and reject /api/hub/sync with 409
+	// GET /api/hub/flows succeeds in vps_hub mode
+	rr = doReq(srv, http.MethodGet, "/api/hub/flows?range=24h", remote, nil, cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/hub/flows failed in vps_hub mode: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Switch back to zero_knowledge -> must stop hub, clear hub keys from SQLite, and reject hub endpoints with 409
 	rr = doReq(srv, http.MethodPost, "/api/system/mode", remote, map[string]any{"mode": "zero_knowledge"}, cookies)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST /api/system/mode failed: %d %s", rr.Code, rr.Body.String())
@@ -397,5 +403,9 @@ func TestVPSHubModeSetupSyncAndSwitchBackToZeroKnowledge(t *testing.T) {
 	rr = doReq(srv, http.MethodPut, "/api/hub/sync", remote, map[string]any{"peers": []any{}}, cookies)
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on /api/hub/sync in zero_knowledge mode, got %d", rr.Code)
+	}
+	rr = doReq(srv, http.MethodGet, "/api/hub/flows?range=24h", remote, nil, cookies)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on /api/hub/flows in zero_knowledge mode, got %d", rr.Code)
 	}
 }

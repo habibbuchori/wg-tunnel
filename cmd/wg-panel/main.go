@@ -96,6 +96,7 @@ func runServe(args []string) {
 	defer eng.Shutdown()
 
 	hubEng := hub.NewEngine()
+	hubEng.SetStore(st)
 	defer hubEng.Stop()
 
 	mon := relay.NewHealthMonitor(eng, st)

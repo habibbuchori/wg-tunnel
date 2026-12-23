@@ -412,6 +412,61 @@ export interface MikroTikSyncPayload {
   };
 }
 
+export interface TrafficFlowItem {
+  srcIp: string;
+  dstIp: string;
+  proto: number;
+  protocol: string;
+  dstPort: number;
+  blocked: boolean;
+  txBytes: number;
+  rxBytes: number;
+  totalBytes: number;
+  txPackets: number;
+  rxPackets: number;
+  totalPackets: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface HubFlowsResponse {
+  range: MonitoringRange;
+  sinceTs: number;
+  nowTs: number;
+  totalFlows: number;
+  blockedFlows: number;
+  totalBytes: number;
+  totalPackets: number;
+  flows: TrafficFlowItem[];
+}
+
+export interface MikroTikLiveConnection {
+  srcIp: string;
+  dstIp: string;
+  protocol: string;
+  dstPort: number;
+  origBytes: number;
+  replBytes: number;
+  totalBytes: number;
+  origPackets: number;
+  replPackets: number;
+  connectionCount: number;
+  tcpState?: string;
+  timeout?: string;
+  seenReply: boolean;
+}
+
+export interface MikroTikConnectionsResponse {
+  ok: boolean;
+  routerIdentity: string;
+  routerVersion: string;
+  totalRawCount: number;
+  matchedCount: number;
+  totalBytes: number;
+  totalPackets: number;
+  connections: MikroTikLiveConnection[];
+}
+
 export interface ServerStatus {
   initialized: boolean;
   authenticated: boolean;

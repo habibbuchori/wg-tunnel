@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"testing"
 	"time"
+
+	"wg-panel/internal/store"
 )
 
 func reserveFreePort(t *testing.T) int {
@@ -87,7 +89,7 @@ func TestMemoryRouterTunICMPReplyAndTransitForward(t *testing.T) {
 	acl := NewACLRouter(true, []ACLRule{
 		{SrcCIDRs: []string{"10.100.0.2/32"}, DstCIDRs: []string{"192.168.0.111/32"}},
 	})
-	rt := newMemoryRouterTun(hubIP, acl)
+	rt := newMemoryRouterTun(hubIP, acl, nil)
 	defer rt.Close()
 
 	// 1. Ping Hub IP -> ICMP Echo Reply (type=0) returned via Read
@@ -173,5 +175,61 @@ func TestHubEngineStartSyncStatusAndStop(t *testing.T) {
 	eng.Stop()
 	if eng.Status().Running {
 		t.Fatal("expected Running=false after Stop")
+	}
+}
+
+func TestFlowTrackerPairingBlockedAndPersistence(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ft := NewFlowTracker()
+	now := time.Now()
+	branchIP := netip.MustParseAddr("192.168.10.25")
+	erpIP := netip.MustParseAddr("192.168.0.111")
+	blockedIP := netip.MustParseAddr("192.168.0.222")
+
+	// Ephemeral port 50100 -> 443 request + reply
+	ft.RecordPacket(branchIP, erpIP, 6, 50100, 443, 120, false, now)
+	ft.RecordPacket(erpIP, branchIP, 6, 443, 50100, 1400, false, now.Add(time.Second))
+	// Second ephemeral port 50101 -> 443 collapses into SAME canonical (src, dst, tcp, 443) flow
+	ft.RecordPacket(branchIP, erpIP, 6, 50101, 443, 80, false, now.Add(2*time.Second))
+	// Blocked ACL attempt
+	ft.RecordPacket(branchIP, blockedIP, 6, 50200, 22, 60, true, now.Add(3*time.Second))
+	// ICMP ping + reply collapses dstPort to 0
+	ft.RecordPacket(branchIP, erpIP, 1, 0x22, 0x22, 84, false, now.Add(4*time.Second))
+	ft.RecordPacket(erpIP, branchIP, 1, 0x22, 0x22, 84, false, now.Add(4*time.Second))
+
+	eng := NewEngine()
+	eng.SetStore(st)
+	eng.flows = ft
+
+	// Live query before flush sees RAM pending flows
+	repLive, err := eng.QueryFlows("24h", store.HubFlowFilter{}, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("QueryFlows live failed: %v", err)
+	}
+	if repLive.TotalFlows != 3 || repLive.BlockedFlows != 1 {
+		t.Fatalf("expected 3 flows (1 blocked), got %+v", repLive)
+	}
+	if repLive.Flows[0].DstPort != 443 || repLive.Flows[0].TxBytes != 200 || repLive.Flows[0].RxBytes != 1400 {
+		t.Fatalf("unexpected TCP 443 flow aggregation: %+v", repLive.Flows[0])
+	}
+
+	// Flush to SQLite and query again -> counts must NOT double!
+	if err := eng.FlushFlows(); err != nil {
+		t.Fatalf("FlushFlows failed: %v", err)
+	}
+	repDisk, err := eng.QueryFlows("24h", store.HubFlowFilter{}, now.Add(5*time.Second))
+	if err != nil || repDisk.TotalFlows != 3 || repDisk.Flows[0].TotalBytes != 1600 {
+		t.Fatalf("unexpected post-flush flow report: %+v err=%v", repDisk, err)
+	}
+
+	// Filter blocked-only
+	repBlk, err := eng.QueryFlows("24h", store.HubFlowFilter{BlockedFilter: "blocked"}, now.Add(5*time.Second))
+	if err != nil || len(repBlk.Flows) != 1 || repBlk.Flows[0].DstPort != 22 {
+		t.Fatalf("unexpected blocked filter result: %+v err=%v", repBlk, err)
 	}
 }

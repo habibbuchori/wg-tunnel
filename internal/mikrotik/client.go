@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -641,4 +643,271 @@ func (c *restClient) deleteTaggedItems(ctx context.Context, path, tagPrefix stri
 		}
 	}
 	return nil
+}
+
+// ConnectionsRequest fetches live connection tracking entries from MikroTik RouterOS v7
+// strictly via the admin's local-ui (zero data sent to VPS).
+type ConnectionsRequest struct {
+	Target             TargetConfig `json:"target"`
+	FilterCidrs        []string     `json:"filterCidrs"`
+	IncludeAll         bool         `json:"includeAll"`
+	AggregateByService bool         `json:"aggregateByService"`
+	Limit              int          `json:"limit"`
+}
+
+// LiveConnectionFlow represents one connection (or aggregated service flow) from MikroTik.
+type LiveConnectionFlow struct {
+	SrcIP           string `json:"srcIp"`
+	DstIP           string `json:"dstIp"`
+	Protocol        string `json:"protocol"`
+	DstPort         int    `json:"dstPort"`
+	OrigBytes       uint64 `json:"origBytes"`
+	ReplBytes       uint64 `json:"replBytes"`
+	TotalBytes      uint64 `json:"totalBytes"`
+	OrigPackets     uint64 `json:"origPackets"`
+	ReplPackets     uint64 `json:"replPackets"`
+	ConnectionCount int    `json:"connectionCount"`
+	TCPState        string `json:"tcpState,omitempty"`
+	Timeout         string `json:"timeout,omitempty"`
+	SeenReply       bool   `json:"seenReply"`
+}
+
+// ConnectionsResult wraps live MikroTik connection flows with summary totals.
+type ConnectionsResult struct {
+	OK             bool                 `json:"ok"`
+	RouterIdentity string               `json:"routerIdentity"`
+	RouterVersion  string               `json:"routerVersion"`
+	TotalRawCount  int                  `json:"totalRawCount"`
+	MatchedCount   int                  `json:"matchedCount"`
+	TotalBytes     uint64               `json:"totalBytes"`
+	TotalPackets   uint64               `json:"totalPackets"`
+	Connections    []LiveConnectionFlow `json:"connections"`
+}
+
+func splitAddrPort(raw string) (ip netip.Addr, port int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, 0
+	}
+	if ap, err := netip.ParseAddrPort(s); err == nil {
+		return ap.Addr(), int(ap.Port())
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr, 0
+	}
+	if idx := strings.LastIndex(s, ":"); idx > 0 {
+		if addr, err := netip.ParseAddr(strings.Trim(s[:idx], "[]")); err == nil {
+			p, _ := strconv.Atoi(s[idx+1:])
+			return addr, p
+		}
+	}
+	return netip.Addr{}, 0
+}
+
+func parseUint64Str(raw string) uint64 {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func compilePrefixes(cidrs []string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, raw := range cidrs {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(c); err == nil {
+			out = append(out, p.Masked())
+		} else if ip, err := netip.ParseAddr(c); err == nil && ip.Is4() {
+			out = append(out, netip.PrefixFrom(ip, 32))
+		}
+	}
+	return out
+}
+
+func matchesAnyPrefix(prefixes []netip.Prefix, ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return false
+	}
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// FetchConnections queries /rest/ip/firewall/connection on MikroTik RouterOS v7,
+// filters to VPN/branch subnets (unless IncludeAll=true), optionally aggregates
+// ephemeral source ports by (srcIp, dstIp, protocol, dstPort), and sorts by bytes.
+func FetchConnections(ctx context.Context, req ConnectionsRequest) (*ConnectionsResult, error) {
+	c, err := newRESTClient(req.Target)
+	if err != nil {
+		return nil, err
+	}
+
+	var identity struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/system/identity", nil, &identity); err != nil {
+		return nil, err
+	}
+	var resource struct {
+		Version string `json:"version"`
+	}
+	_ = c.do(ctx, http.MethodGet, "/system/resource", nil, &resource)
+
+	var rawConns []struct {
+		Protocol    string `json:"protocol"`
+		SrcAddress  string `json:"src-address"`
+		DstAddress  string `json:"dst-address"`
+		OrigBytes   string `json:"orig-bytes"`
+		ReplBytes   string `json:"repl-bytes"`
+		OrigPackets string `json:"orig-packets"`
+		ReplPackets string `json:"repl-packets"`
+		TCPState    string `json:"tcp-state"`
+		Timeout     string `json:"timeout"`
+		SeenReply   string `json:"seen-reply"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/ip/firewall/connection", nil, &rawConns); err != nil {
+		return nil, err
+	}
+
+	prefixes := compilePrefixes(req.FilterCidrs)
+	filterActive := !req.IncludeAll && len(prefixes) > 0
+
+	type aggKey struct {
+		srcIP    string
+		dstIP    string
+		protocol string
+		dstPort  int
+	}
+	aggMap := make(map[aggKey]*LiveConnectionFlow)
+	list := make([]LiveConnectionFlow, 0)
+	matched := 0
+
+	for _, rc := range rawConns {
+		srcAddr, _ := splitAddrPort(rc.SrcAddress)
+		dstAddr, dstPort := splitAddrPort(rc.DstAddress)
+		if !srcAddr.IsValid() || !dstAddr.IsValid() {
+			continue
+		}
+		if filterActive && !matchesAnyPrefix(prefixes, srcAddr) && !matchesAnyPrefix(prefixes, dstAddr) {
+			continue
+		}
+		matched++
+
+		proto := strings.ToLower(strings.TrimSpace(rc.Protocol))
+		if proto == "" {
+			proto = "unknown"
+		}
+		if proto == "icmp" {
+			dstPort = 0
+		}
+
+		origB := parseUint64Str(rc.OrigBytes)
+		replB := parseUint64Str(rc.ReplBytes)
+		origP := parseUint64Str(rc.OrigPackets)
+		replP := parseUint64Str(rc.ReplPackets)
+		seenReply := strings.EqualFold(strings.TrimSpace(rc.SeenReply), "true") || replP > 0 || replB > 0
+
+		if req.AggregateByService {
+			k := aggKey{
+				srcIP:    srcAddr.String(),
+				dstIP:    dstAddr.String(),
+				protocol: proto,
+				dstPort:  dstPort,
+			}
+			it, ok := aggMap[k]
+			if !ok {
+				it = &LiveConnectionFlow{
+					SrcIP:     k.srcIP,
+					DstIP:     k.dstIP,
+					Protocol:  k.protocol,
+					DstPort:   k.dstPort,
+					TCPState:  rc.TCPState,
+					Timeout:   rc.Timeout,
+					SeenReply: seenReply,
+				}
+				aggMap[k] = it
+			}
+			it.OrigBytes += origB
+			it.ReplBytes += replB
+			it.TotalBytes = it.OrigBytes + it.ReplBytes
+			it.OrigPackets += origP
+			it.ReplPackets += replP
+			it.ConnectionCount++
+			if seenReply {
+				it.SeenReply = true
+			}
+			if it.TCPState == "" && rc.TCPState != "" {
+				it.TCPState = rc.TCPState
+			}
+		} else {
+			list = append(list, LiveConnectionFlow{
+				SrcIP:           srcAddr.String(),
+				DstIP:           dstAddr.String(),
+				Protocol:        proto,
+				DstPort:         dstPort,
+				OrigBytes:       origB,
+				ReplBytes:       replB,
+				TotalBytes:      origB + replB,
+				OrigPackets:     origP,
+				ReplPackets:     replP,
+				ConnectionCount: 1,
+				TCPState:        rc.TCPState,
+				Timeout:         rc.Timeout,
+				SeenReply:       seenReply,
+			})
+		}
+	}
+
+	if req.AggregateByService {
+		list = make([]LiveConnectionFlow, 0, len(aggMap))
+		for _, it := range aggMap {
+			list = append(list, *it)
+		}
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].TotalBytes != list[j].TotalBytes {
+			return list[i].TotalBytes > list[j].TotalBytes
+		}
+		return (list[i].OrigPackets + list[i].ReplPackets) > (list[j].OrigPackets + list[j].ReplPackets)
+	})
+
+	var totalBytes, totalPackets uint64
+	for _, it := range list {
+		totalBytes += it.TotalBytes
+		totalPackets += it.OrigPackets + it.ReplPackets
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 250
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	if len(list) > limit {
+		list = list[:limit]
+	}
+
+	return &ConnectionsResult{
+		OK:             true,
+		RouterIdentity: identity.Name,
+		RouterVersion:  resource.Version,
+		TotalRawCount:  len(rawConns),
+		MatchedCount:   matched,
+		TotalBytes:     totalBytes,
+		TotalPackets:   totalPackets,
+		Connections:    list,
+	}, nil
 }

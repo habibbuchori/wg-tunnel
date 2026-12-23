@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +89,7 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 	mux.HandleFunc("GET /api/monitoring/health", s.requireAuth(s.handleMonitoringHealth))
 
 	mux.HandleFunc("GET /api/hub/status", s.requireAuth(s.handleHubStatus))
+	mux.HandleFunc("GET /api/hub/flows", s.requireAuth(s.handleHubFlows))
 	mux.HandleFunc("PUT /api/hub/sync", s.requireAuth(s.handleHubSync))
 	mux.HandleFunc("POST /api/system/mode", s.requireAuth(s.handleSwitchMode))
 
@@ -117,12 +119,16 @@ func (s *Server) SetHealthMonitor(mon *relay.HealthMonitor) {
 
 // SetHubEngine attaches the userspace WireGuard VPS Hub engine to the API server.
 func (s *Server) SetHubEngine(eng *hub.Engine) {
+	if eng != nil {
+		eng.SetStore(s.store)
+	}
 	s.hub = eng
 }
 
 func (s *Server) getHubEngine() *hub.Engine {
 	if s.hub == nil {
 		s.hub = hub.NewEngine()
+		s.hub.SetStore(s.store)
 	}
 	return s.hub
 }
@@ -915,6 +921,37 @@ func (s *Server) handleHubStatus(w http.ResponseWriter, r *http.Request, _ *sess
 	})
 }
 
+func (s *Server) handleHubFlows(w http.ResponseWriter, r *http.Request, _ *session) {
+	mode, err := s.store.GetArchitectureMode()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to read architecture mode")
+		return
+	}
+	if mode != "vps_hub" {
+		writeJSONError(w, http.StatusConflict, "traffic flow recording is only available in vps_hub mode")
+		return
+	}
+
+	q := r.URL.Query()
+	dstPort, _ := strconv.Atoi(strings.TrimSpace(q.Get("port")))
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	filter := store.HubFlowFilter{
+		SrcIP:         strings.TrimSpace(q.Get("srcIp")),
+		DstIP:         strings.TrimSpace(q.Get("dstIp")),
+		DstPort:       dstPort,
+		Proto:         hub.ParseProtoFilter(q.Get("proto")),
+		BlockedFilter: strings.TrimSpace(q.Get("blocked")),
+		Limit:         limit,
+	}
+
+	report, err := s.getHubEngine().QueryFlows(q.Get("range"), filter, time.Now())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to load hub traffic flows")
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
 func (s *Server) handleHubSync(w http.ResponseWriter, r *http.Request, _ *session) {
 	mode, err := s.store.GetArchitectureMode()
 	if err != nil {
@@ -1032,8 +1069,9 @@ func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request, _ *ses
 	}
 
 	if mode == "zero_knowledge" {
-		// Stop userspace WireGuard Hub and wipe all Hub keys from SQLite
+		// Stop userspace WireGuard Hub and wipe all Hub keys & IP/port flows from SQLite + RAM
 		s.getHubEngine().Stop()
+		s.getHubEngine().ResetFlows()
 		if err := s.store.ClearVPSHubState(); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to clear VPS Hub state")
 			return

@@ -22,6 +22,12 @@ import {
   computeNodeQualityScore,
   intersectOutageIntervals,
 } from './nodeMonitoring';
+import {
+  collectVpnFilterCidrs,
+  getServicePortLabel,
+  resolveIpOwner,
+  summarizeTopTalkers,
+} from './trafficFlows';
 
 const sampleVault: VaultData = {
   schemaVersion: 1,
@@ -817,5 +823,45 @@ describe('Config Generators (MikroTik RouterOS v7 & WireGuard)', () => {
         (r) => r.srcCidrs.includes('10.100.0.10/32') && r.dstCidrs.includes('192.168.0.111/32'),
       ),
     ).toBe(true);
+  });
+
+  it('labels flow IPs with longest-prefix match, maps service ports, and summarizes top talkers', () => {
+    const ownerVault: VaultData = {
+      ...sampleVault,
+      settings: {
+        ...sampleVault.settings,
+        hub: { publicKey: 'K', listenPort: 40000, hubIp: '10.100.0.254' },
+      },
+      nodes: [
+        { ...sampleVault.nodes[0], lanSubnets: ['192.168.0.0/16'] }, // broader /16
+        { ...sampleVault.nodes[1], lanSubnets: ['192.168.10.0/24'] }, // more specific /24
+        sampleVault.nodes[3],
+      ],
+    };
+
+    expect(resolveIpOwner('10.100.0.254', ownerVault).kind).toBe('hub');
+    expect(resolveIpOwner('10.100.0.10', ownerVault).label).toBe('Laptop-Admin');
+    expect(resolveIpOwner('192.168.10.25', ownerVault).label).toBe('LAN MikroTik-Cabang-SBY');
+    expect(resolveIpOwner('192.168.50.9', ownerVault).label).toBe('LAN MikroTik-Pusat');
+    expect(resolveIpOwner('8.8.8.8', ownerVault).kind).toBe('external');
+
+    expect(getServicePortLabel('tcp', 443)).toBe('HTTPS');
+    expect(getServicePortLabel('tcp', 8291)).toBe('Winbox');
+    expect(getServicePortLabel('icmp', 0)).toBe('ICMP Ping');
+
+    const cidrs = collectVpnFilterCidrs(ownerVault);
+    expect(cidrs).toContain('10.100.0.0/24');
+    expect(cidrs).toContain('192.168.10.0/24');
+    expect(cidrs).not.toContain('192.168.0.0/16');
+
+    const talkers = summarizeTopTalkers([
+      { srcIp: '192.168.10.25', dstIp: '192.168.0.111', protocol: 'tcp', dstPort: 443, totalBytes: 8000 },
+      { srcIp: '192.168.10.25', dstIp: '192.168.0.111', protocol: 'tcp', dstPort: 80, totalBytes: 1000 },
+      { srcIp: '10.100.0.10', dstIp: '192.168.0.111', protocol: 'tcp', dstPort: 443, totalBytes: 2500 },
+    ]);
+    expect(talkers.topSource?.ip).toBe('192.168.10.25');
+    expect(talkers.topSource?.totalBytes).toBe(9000);
+    expect(talkers.topDest?.endpoint).toBe('192.168.0.111:443');
+    expect(talkers.topDest?.totalBytes).toBe(10500);
   });
 });

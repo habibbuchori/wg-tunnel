@@ -102,6 +102,33 @@ type VPSHubState struct {
 	UpdatedAt     string `json:"updatedAt"`
 }
 
+// HubFlowRecord stores an aggregated IP/port traffic flow bucket for vps_hub mode.
+// Strictly wiped when switching back to zero_knowledge mode.
+type HubFlowRecord struct {
+	BucketTS  int64  `json:"bucketTs,omitempty"`
+	SrcIP     string `json:"srcIp"`
+	DstIP     string `json:"dstIp"`
+	Proto     int    `json:"proto"`
+	DstPort   int    `json:"dstPort"`
+	Blocked   bool   `json:"blocked"`
+	TxBytes   int64  `json:"txBytes"`
+	RxBytes   int64  `json:"rxBytes"`
+	TxPackets int64  `json:"txPackets"`
+	RxPackets int64  `json:"rxPackets"`
+	FirstSeen int64  `json:"firstSeen"`
+	LastSeen  int64  `json:"lastSeen"`
+}
+
+// HubFlowFilter filters aggregated hub traffic flows.
+type HubFlowFilter struct {
+	SrcIP         string
+	DstIP         string
+	DstPort       int    // 0 = any
+	Proto         int    // 0 = any
+	BlockedFilter string // "all" | "allowed" | "blocked"
+	Limit         int
+}
+
 // Store wraps pure-Go SQLite persistence.
 // It stores ONLY encrypted vault blobs, admin auth records, opaque relay port pairs,
 // and minimal security audit events — zero plaintext VPN keys or node metadata.
@@ -242,6 +269,25 @@ CREATE TABLE IF NOT EXISTS vps_hub_state (
 	config_json TEXT NOT NULL DEFAULT '{}',
 	updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS hub_traffic_flows (
+	bucket_ts INTEGER NOT NULL,
+	src_ip TEXT NOT NULL,
+	dst_ip TEXT NOT NULL,
+	proto INTEGER NOT NULL,
+	dst_port INTEGER NOT NULL,
+	blocked INTEGER NOT NULL DEFAULT 0,
+	tx_bytes INTEGER NOT NULL DEFAULT 0,
+	rx_bytes INTEGER NOT NULL DEFAULT 0,
+	tx_packets INTEGER NOT NULL DEFAULT 0,
+	rx_packets INTEGER NOT NULL DEFAULT 0,
+	first_seen INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	PRIMARY KEY (bucket_ts, src_ip, dst_ip, proto, dst_port, blocked)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hub_traffic_flows_bucket ON hub_traffic_flows(bucket_ts);
+CREATE INDEX IF NOT EXISTS idx_hub_traffic_flows_last_seen ON hub_traffic_flows(last_seen DESC);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -993,8 +1039,148 @@ func (s *Store) SaveVPSHubState(st VPSHubState) error {
 	return err
 }
 
-// ClearVPSHubState wipes all VPS Hub keys and peer configs when returning to zero_knowledge mode.
+// ClearVPSHubState wipes all VPS Hub keys, peer configs, and recorded IP/port flows
+// when returning to zero_knowledge mode.
 func (s *Store) ClearVPSHubState() error {
-	_, err := s.db.Exec(`DELETE FROM vps_hub_state`)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.Exec(`DELETE FROM vps_hub_state`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM hub_traffic_flows`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// UpsertHubFlows atomically merges a batch of hourly IP/port flow buckets into SQLite.
+func (s *Store) UpsertHubFlows(records []HubFlowRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO hub_traffic_flows (
+			bucket_ts, src_ip, dst_ip, proto, dst_port, blocked,
+			tx_bytes, rx_bytes, tx_packets, rx_packets, first_seen, last_seen
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(bucket_ts, src_ip, dst_ip, proto, dst_port, blocked) DO UPDATE SET
+			tx_bytes = tx_bytes + excluded.tx_bytes,
+			rx_bytes = rx_bytes + excluded.rx_bytes,
+			tx_packets = tx_packets + excluded.tx_packets,
+			rx_packets = rx_packets + excluded.rx_packets,
+			first_seen = MIN(first_seen, excluded.first_seen),
+			last_seen = MAX(last_seen, excluded.last_seen)
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, r := range records {
+		blockedInt := 0
+		if r.Blocked {
+			blockedInt = 1
+		}
+		if _, err = stmt.Exec(
+			r.BucketTS, r.SrcIP, r.DstIP, r.Proto, r.DstPort, blockedInt,
+			r.TxBytes, r.RxBytes, r.TxPackets, r.RxPackets, r.FirstSeen, r.LastSeen,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// QueryHubFlows aggregates stored hourly flow buckets since sinceTs with optional filters.
+func (s *Store) QueryHubFlows(sinceTs int64, f HubFlowFilter) ([]HubFlowRecord, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	query := `
+		SELECT
+			src_ip, dst_ip, proto, dst_port, blocked,
+			SUM(tx_bytes), SUM(rx_bytes), SUM(tx_packets), SUM(rx_packets),
+			MIN(first_seen), MAX(last_seen)
+		FROM hub_traffic_flows
+		WHERE bucket_ts >= ?`
+	args := []any{sinceTs}
+
+	if src := strings.TrimSpace(f.SrcIP); src != "" {
+		query += ` AND src_ip = ?`
+		args = append(args, src)
+	}
+	if dst := strings.TrimSpace(f.DstIP); dst != "" {
+		query += ` AND dst_ip = ?`
+		args = append(args, dst)
+	}
+	if f.DstPort > 0 {
+		query += ` AND dst_port = ?`
+		args = append(args, f.DstPort)
+	}
+	if f.Proto > 0 {
+		query += ` AND proto = ?`
+		args = append(args, f.Proto)
+	}
+	switch strings.ToLower(strings.TrimSpace(f.BlockedFilter)) {
+	case "allowed":
+		query += ` AND blocked = 0`
+	case "blocked":
+		query += ` AND blocked = 1`
+	}
+
+	query += `
+		GROUP BY src_ip, dst_ip, proto, dst_port, blocked
+		ORDER BY (SUM(tx_bytes) + SUM(rx_bytes)) DESC, MAX(last_seen) DESC
+		LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]HubFlowRecord, 0)
+	for rows.Next() {
+		var r HubFlowRecord
+		var blockedInt int
+		if err := rows.Scan(
+			&r.SrcIP, &r.DstIP, &r.Proto, &r.DstPort, &blockedInt,
+			&r.TxBytes, &r.RxBytes, &r.TxPackets, &r.RxPackets,
+			&r.FirstSeen, &r.LastSeen,
+		); err != nil {
+			return nil, err
+		}
+		r.Blocked = blockedInt != 0
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PruneHubFlows removes hourly flow buckets older than cutoffTs.
+func (s *Store) PruneHubFlows(cutoffTs int64) error {
+	_, err := s.db.Exec(`DELETE FROM hub_traffic_flows WHERE bucket_ts < ?`, cutoffTs)
 	return err
 }

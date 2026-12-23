@@ -173,6 +173,29 @@ func (m *mockRouterOS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b[".id"] = m.allocID()
 		m.addressLists = append(m.addressLists, b)
 		writeJSON(b)
+	case path == "/ip/firewall/connection" && r.Method == http.MethodGet:
+		writeJSON([]map[string]string{
+			{
+				"protocol": "tcp", "src-address": "192.168.10.25:51000", "dst-address": "192.168.0.111:443",
+				"orig-bytes": "1200", "repl-bytes": "8800", "orig-packets": "10", "repl-packets": "20",
+				"tcp-state": "established", "seen-reply": "true",
+			},
+			{
+				"protocol": "tcp", "src-address": "192.168.10.25:51001", "dst-address": "192.168.0.111:443",
+				"orig-bytes": "300", "repl-bytes": "1200", "orig-packets": "3", "repl-packets": "5",
+				"tcp-state": "established", "seen-reply": "true",
+			},
+			{
+				"protocol": "icmp", "src-address": "10.100.0.2", "dst-address": "192.168.0.111",
+				"orig-bytes": "168", "repl-bytes": "168", "orig-packets": "2", "repl-packets": "2",
+				"seen-reply": "true",
+			},
+			{
+				"protocol": "tcp", "src-address": "192.168.99.5:40000", "dst-address": "8.8.8.8:443",
+				"orig-bytes": "999999", "repl-bytes": "999999", "orig-packets": "100", "repl-packets": "100",
+				"seen-reply": "true",
+			},
+		})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -242,8 +265,8 @@ func TestMikroTikTestConnectionAndSyncNode(t *testing.T) {
 
 	// Verify exact top-to-bottom filter ordering: input -> allow -> drop -> existing-user-rule!
 	mock.mu.Lock()
-	defer mock.mu.Unlock()
 	if len(mock.filters) != 4 {
+		mock.mu.Unlock()
 		t.Fatalf("expected 4 filter rules, got %d: %+v", len(mock.filters), mock.filters)
 	}
 	wantOrder := []string{
@@ -254,6 +277,7 @@ func TestMikroTikTestConnectionAndSyncNode(t *testing.T) {
 	}
 	for i, want := range wantOrder {
 		if mock.filters[i]["comment"] != want {
+			mock.mu.Unlock()
 			t.Fatalf("filter[%d] comment=%q want=%q", i, mock.filters[i]["comment"], want)
 		}
 	}
@@ -265,7 +289,30 @@ func TestMikroTikTestConnectionAndSyncNode(t *testing.T) {
 			foundManual = true
 		}
 	}
+	mock.mu.Unlock()
 	if !foundManual {
 		t.Fatal("manual non-WGP peer was unexpectedly deleted")
+	}
+
+	// 4. FetchConnections filters to VPN/branch CIDRs, aggregates ephemeral ports, parses ICMP, and sorts by bytes
+	connRes, err := FetchConnections(context.Background(), ConnectionsRequest{
+		Target:             target,
+		FilterCidrs:        []string{"10.100.0.0/24", "192.168.10.0/24"},
+		IncludeAll:         false,
+		AggregateByService: true,
+		Limit:              100,
+	})
+	if err != nil {
+		t.Fatalf("FetchConnections failed: %v", err)
+	}
+	if connRes.TotalRawCount != 4 || connRes.MatchedCount != 3 || len(connRes.Connections) != 2 {
+		t.Fatalf("unexpected FetchConnections counts: %+v", connRes)
+	}
+	top := connRes.Connections[0]
+	if top.SrcIP != "192.168.10.25" || top.DstIP != "192.168.0.111" || top.DstPort != 443 || top.ConnectionCount != 2 || top.TotalBytes != 11500 {
+		t.Fatalf("unexpected top aggregated connection: %+v", top)
+	}
+	if connRes.Connections[1].Protocol != "icmp" || connRes.Connections[1].DstPort != 0 {
+		t.Fatalf("unexpected ICMP flow: %+v", connRes.Connections[1])
 	}
 }

@@ -258,3 +258,65 @@ func TestArchitectureModeAndVPSHubStatePersistence(t *testing.T) {
 		t.Fatalf("expected ErrNotFound after ClearVPSHubState, got %v", err)
 	}
 }
+
+func TestHubTrafficFlowsUpsertQueryPruneAndClear(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	baseHour := int64(1700000400/3600) * 3600
+	if err := s.UpsertHubFlows([]HubFlowRecord{
+		{
+			BucketTS: baseHour, SrcIP: "192.168.10.25", DstIP: "192.168.0.111",
+			Proto: 6, DstPort: 443, Blocked: false,
+			TxBytes: 1000, RxBytes: 5000, TxPackets: 5, RxPackets: 10,
+			FirstSeen: baseHour + 10, LastSeen: baseHour + 20,
+		},
+		{
+			BucketTS: baseHour + 3600, SrcIP: "192.168.10.25", DstIP: "192.168.0.111",
+			Proto: 6, DstPort: 443, Blocked: false,
+			TxBytes: 500, RxBytes: 2000, TxPackets: 2, RxPackets: 4,
+			FirstSeen: baseHour + 3610, LastSeen: baseHour + 3650,
+		},
+		{
+			BucketTS: baseHour + 3600, SrcIP: "192.168.10.25", DstIP: "192.168.0.200",
+			Proto: 6, DstPort: 22, Blocked: true,
+			TxBytes: 60, RxBytes: 0, TxPackets: 1, RxPackets: 0,
+			FirstSeen: baseHour + 3700, LastSeen: baseHour + 3700,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertHubFlows failed: %v", err)
+	}
+
+	all, err := s.QueryHubFlows(baseHour, HubFlowFilter{BlockedFilter: "all"})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 aggregated flows, got %+v err=%v", all, err)
+	}
+	if all[0].DstPort != 443 || all[0].TxBytes != 1500 || all[0].RxBytes != 7000 {
+		t.Fatalf("unexpected aggregated top flow: %+v", all[0])
+	}
+
+	blockedOnly, err := s.QueryHubFlows(baseHour, HubFlowFilter{BlockedFilter: "blocked"})
+	if err != nil || len(blockedOnly) != 1 || blockedOnly[0].DstPort != 22 {
+		t.Fatalf("expected 1 blocked flow on port 22, got %+v err=%v", blockedOnly, err)
+	}
+
+	if err := s.PruneHubFlows(baseHour + 3600); err != nil {
+		t.Fatalf("PruneHubFlows failed: %v", err)
+	}
+	afterPrune, _ := s.QueryHubFlows(baseHour, HubFlowFilter{})
+	if len(afterPrune) != 2 || afterPrune[0].TxBytes != 500 {
+		t.Fatalf("expected old hour pruned leaving 500 txBytes, got %+v", afterPrune)
+	}
+
+	// Switching back to zero_knowledge clears hub_traffic_flows completely
+	if err := s.ClearVPSHubState(); err != nil {
+		t.Fatalf("ClearVPSHubState failed: %v", err)
+	}
+	afterClear, _ := s.QueryHubFlows(0, HubFlowFilter{})
+	if len(afterClear) != 0 {
+		t.Fatalf("expected 0 flows after ClearVPSHubState, got %d", len(afterClear))
+	}
+}

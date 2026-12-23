@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -16,9 +17,15 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+
+	"wg-panel/internal/store"
 )
 
-const hubPeerConnectedWindow = 180 * time.Second
+const (
+	hubPeerConnectedWindow = 180 * time.Second
+	flowFlushInterval      = 60 * time.Second
+	flowPruneInterval      = time.Hour
+)
 
 // PeerConfig describes one WireGuard peer attached to the VPS Hub.
 type PeerConfig struct {
@@ -116,15 +123,129 @@ func hexKeyToB64(hexStr string) (string, error) {
 
 // Engine manages a single userspace wireguard-go VPS Hub device.
 type Engine struct {
-	mu     sync.Mutex
-	dev    *device.Device
-	tunDev *memoryRouterTun
-	acl    *ACLRouter
-	cfg    HubRuntimeConfig
+	mu        sync.Mutex
+	dev       *device.Device
+	tunDev    *memoryRouterTun
+	acl       *ACLRouter
+	flows     *FlowTracker
+	flowStore *store.Store
+	cfg       HubRuntimeConfig
+
+	flushStop chan struct{}
+	flushDone chan struct{}
 }
 
 func NewEngine() *Engine {
-	return &Engine{}
+	return &Engine{
+		flows: NewFlowTracker(),
+	}
+}
+
+// SetStore attaches SQLite persistence for 24/7 hub IP/port flow buckets.
+func (e *Engine) SetStore(st *store.Store) {
+	e.mu.Lock()
+	e.flowStore = st
+	e.mu.Unlock()
+}
+
+// FlushFlows persists any buffered IP/port flow buckets immediately.
+func (e *Engine) FlushFlows() error {
+	e.mu.Lock()
+	st := e.flowStore
+	ft := e.flows
+	e.mu.Unlock()
+	if st == nil || ft == nil {
+		return nil
+	}
+	batch := ft.DrainPending()
+	if len(batch) == 0 {
+		return nil
+	}
+	return st.UpsertHubFlows(batch)
+}
+
+// QueryFlows merges persisted SQLite flow buckets with live unflushed RAM buckets.
+func (e *Engine) QueryFlows(rangeRaw string, filter store.HubFlowFilter, now time.Time) (*HubFlowsReport, error) {
+	rangeKey, dur := parseFlowRange(rangeRaw)
+	nowUnix := now.Unix()
+	sinceTs := ((now.Add(-dur).Unix()) / flowBucketGranSec) * flowBucketGranSec
+
+	e.mu.Lock()
+	st := e.flowStore
+	ft := e.flows
+	e.mu.Unlock()
+
+	var persisted []store.HubFlowRecord
+	if st != nil {
+		var err error
+		persisted, err = st.QueryHubFlows(sinceTs, filter)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var pending []store.HubFlowRecord
+	if ft != nil {
+		pending = ft.SnapshotPending(sinceTs)
+	}
+
+	items := mergeFlowRecords(persisted, pending, filter)
+	var totalBytes, totalPackets int64
+	blockedCount := 0
+	for _, it := range items {
+		totalBytes += it.TotalBytes
+		totalPackets += it.TotalPackets
+		if it.Blocked {
+			blockedCount++
+		}
+	}
+
+	return &HubFlowsReport{
+		Range:        rangeKey,
+		SinceTS:      sinceTs,
+		NowTS:        nowUnix,
+		TotalFlows:   len(items),
+		BlockedFlows: blockedCount,
+		TotalBytes:   totalBytes,
+		TotalPackets: totalPackets,
+		Flows:        items,
+	}, nil
+}
+
+func (e *Engine) startFlowFlusherLocked() {
+	if e.flushStop != nil {
+		return
+	}
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	e.flushStop = stopCh
+	e.flushDone = doneCh
+	go func() {
+		defer close(doneCh)
+		flushTicker := time.NewTicker(flowFlushInterval)
+		pruneTicker := time.NewTicker(flowPruneInterval)
+		defer flushTicker.Stop()
+		defer pruneTicker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-flushTicker.C:
+				if err := e.FlushFlows(); err != nil {
+					log.Printf("WARNING: hub flow flush failed: %v", err)
+				}
+			case now := <-pruneTicker.C:
+				e.mu.Lock()
+				st := e.flowStore
+				e.mu.Unlock()
+				if st != nil {
+					cutoff := now.Add(-FlowRetentionWindow).Unix()
+					if err := st.PruneHubFlows(cutoff); err != nil {
+						log.Printf("WARNING: hub flow prune failed: %v", err)
+					}
+				}
+			}
+		}
+	}()
 }
 
 // Start initializes and starts the userspace WireGuard Hub on cfg.ListenPort.
@@ -154,8 +275,11 @@ func (e *Engine) startLocked(cfg HubRuntimeConfig) error {
 	// Stop existing device if running
 	e.stopLocked()
 
+	if e.flows == nil {
+		e.flows = NewFlowTracker()
+	}
 	acl := NewACLRouter(cfg.EnforceACL, cfg.ACLRules)
-	tunDev := newMemoryRouterTun(hubIP, acl)
+	tunDev := newMemoryRouterTun(hubIP, acl, e.flows)
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 
 	uapi, err := buildUAPIConfig(cfg, true)
@@ -179,6 +303,7 @@ func (e *Engine) startLocked(cfg HubRuntimeConfig) error {
 	e.tunDev = tunDev
 	e.acl = acl
 	e.cfg = cfg
+	e.startFlowFlusherLocked()
 	return nil
 }
 
@@ -210,11 +335,37 @@ func (e *Engine) Sync(cfg HubRuntimeConfig) error {
 	return nil
 }
 
-// Stop shuts down the userspace WireGuard Hub and releases its UDP port.
+// Stop shuts down the userspace WireGuard Hub, flushes buffered flows, and releases its UDP port.
 func (e *Engine) Stop() {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	stopCh := e.flushStop
+	doneCh := e.flushDone
+	e.flushStop = nil
+	e.flushDone = nil
 	e.stopLocked()
+	st := e.flowStore
+	ft := e.flows
+	e.mu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+		<-doneCh
+	}
+	if st != nil && ft != nil {
+		if batch := ft.DrainPending(); len(batch) > 0 {
+			_ = st.UpsertHubFlows(batch)
+		}
+	}
+}
+
+// ResetFlows clears buffered in-memory flow records (called when returning to zero_knowledge mode).
+func (e *Engine) ResetFlows() {
+	e.mu.Lock()
+	ft := e.flows
+	e.mu.Unlock()
+	if ft != nil {
+		ft.Reset()
+	}
 }
 
 func (e *Engine) stopLocked() {

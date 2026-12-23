@@ -248,6 +248,19 @@ func handleLocalMikroTikAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeLocalJSON(w, http.StatusOK, res)
 
+	case "/local-api/mikrotik/connections":
+		var req mikrotik.ConnectionsRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeLocalJSON(w, http.StatusBadRequest, map[string]string{"error": "payload connections JSON tidak valid"})
+			return
+		}
+		res, err := mikrotik.FetchConnections(r.Context(), req)
+		if err != nil {
+			writeLocalJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeLocalJSON(w, http.StatusOK, res)
+
 	default:
 		writeLocalJSON(w, http.StatusNotFound, map[string]string{"error": "local endpoint not found"})
 	}

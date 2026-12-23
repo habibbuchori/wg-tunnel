@@ -2,8 +2,10 @@ import type {
   ArchitectureMode,
   AuditLogEntry,
   EncryptedVaultPayload,
+  HubFlowsResponse,
   HubStatusResponse,
   HubSyncPayload,
+  MikroTikConnectionsResponse,
   MikroTikSyncPayload,
   MikroTikSyncResult,
   MikroTikTestResult,
@@ -214,6 +216,26 @@ export const apiClient = {
     return request<HubStatusResponse>('/api/hub/status');
   },
 
+  getHubFlows(params: {
+    range?: MonitoringRange;
+    srcIp?: string;
+    dstIp?: string;
+    port?: number;
+    proto?: string;
+    blocked?: 'all' | 'allowed' | 'blocked';
+    limit?: number;
+  } = {}): Promise<HubFlowsResponse> {
+    const q = new URLSearchParams();
+    q.set('range', params.range ?? '24h');
+    if (params.srcIp) q.set('srcIp', params.srcIp);
+    if (params.dstIp) q.set('dstIp', params.dstIp);
+    if (params.port && params.port > 0) q.set('port', String(params.port));
+    if (params.proto && params.proto !== 'all') q.set('proto', params.proto);
+    if (params.blocked && params.blocked !== 'all') q.set('blocked', params.blocked);
+    if (params.limit) q.set('limit', String(params.limit));
+    return request<HubFlowsResponse>(`/api/hub/flows?${q.toString()}`);
+  },
+
   syncHub(payload: HubSyncPayload): Promise<HubStatusResponse> {
     return request<HubStatusResponse>('/api/hub/sync', {
       method: 'PUT',
@@ -250,6 +272,24 @@ export const apiClient = {
 
   localSyncMikroTik(payload: MikroTikSyncPayload): Promise<MikroTikSyncResult> {
     return requestRaw<MikroTikSyncResult>('/local-api/mikrotik/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  localFetchMikroTikConnections(payload: {
+    target: {
+      url: string;
+      username: string;
+      password: string;
+      insecureTls: boolean;
+    };
+    filterCidrs: string[];
+    includeAll: boolean;
+    aggregateByService: boolean;
+    limit?: number;
+  }): Promise<MikroTikConnectionsResponse> {
+    return requestRaw<MikroTikConnectionsResponse>('/local-api/mikrotik/connections', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

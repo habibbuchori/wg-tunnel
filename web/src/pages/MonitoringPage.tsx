@@ -14,6 +14,7 @@ import {
 import { apiClient } from '../api/client';
 import { ConnectionProbeModal } from '../components/ConnectionProbeModal';
 import { NodeQualityChart } from '../components/NodeQualityChart';
+import { TrafficFlowsView } from '../components/TrafficFlowsView';
 import { useApp } from '../context/AppContext';
 import { formatRelativeTime } from '../generators/connectionStatus';
 import {
@@ -82,6 +83,7 @@ function roleBadgeClasses(role: NodeRole): string {
 
 export function MonitoringPage({ initialNodeId, onClearInitialNode }: MonitoringPageProps) {
   const { vault, relays, refreshRelays } = useApp();
+  const [viewMode, setViewMode] = useState<'health' | 'flows'>('health');
   const [range, setRange] = useState<MonitoringRange>('24h');
   const [report, setReport] = useState<MonitoringHealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -226,33 +228,67 @@ export function MonitoringPage({ initialNodeId, onClearInitialNode }: Monitoring
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex p-1 rounded-lg bg-zinc-900 border border-zinc-800/90">
-            {RANGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setRange(opt.value)}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                  range === opt.value
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setViewMode('health')}
+              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'health'
+                  ? 'bg-zinc-800 text-emerald-300'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Kualitas &amp; Uptime Node
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('flows')}
+              className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                viewMode === 'flows'
+                  ? 'bg-zinc-800 text-sky-300'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Traffic Flows (IP &amp; Port)
+            </button>
           </div>
 
-          <button
-            type="button"
-            disabled={loading || refreshing}
-            onClick={() => void fetchReport(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-zinc-400 ${refreshing || loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
+          {viewMode === 'health' && (
+            <>
+              <div className="inline-flex p-1 rounded-lg bg-zinc-900 border border-zinc-800/90">
+                {RANGE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setRange(opt.value)}
+                    className={`px-3 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      range === opt.value
+                        ? 'bg-zinc-800 text-zinc-100'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={loading || refreshing}
+                onClick={() => void fetchReport(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-zinc-400 ${refreshing || loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {viewMode === 'flows' ? (
+        <TrafficFlowsView vault={vault} />
+      ) : (
+      <>
 
       {error && (
         <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-sm text-rose-300">
@@ -953,6 +989,8 @@ export function MonitoringPage({ initialNodeId, onClearInitialNode }: Monitoring
           onClose={() => setProbeContext(null)}
           onRefreshRelays={refreshRelays}
         />
+      )}
+      </>
       )}
     </div>
   );

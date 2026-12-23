@@ -24,6 +24,7 @@ type memoryRouterTun struct {
 	hubIP     netip.Addr
 	mtu       int
 	acl       *ACLRouter
+	flows     *FlowTracker
 	inboundCh chan []byte
 	events    chan tun.Event
 	closeCh   chan struct{}
@@ -35,13 +36,14 @@ type memoryRouterTun struct {
 	icmpReplies       atomic.Uint64
 }
 
-func newMemoryRouterTun(hubIP netip.Addr, acl *ACLRouter) *memoryRouterTun {
+func newMemoryRouterTun(hubIP netip.Addr, acl *ACLRouter, flows *FlowTracker) *memoryRouterTun {
 	ev := make(chan tun.Event, 4)
 	ev <- tun.EventUp
 	return &memoryRouterTun{
 		hubIP:     hubIP,
 		mtu:       defaultHubMTU,
 		acl:       acl,
+		flows:     flows,
 		inboundCh: make(chan []byte, hubInboundBufCap),
 		events:    ev,
 		closeCh:   make(chan struct{}),
@@ -151,8 +153,15 @@ func (t *memoryRouterTun) handleDecryptedPacket(pkt []byte, now time.Time) {
 	}
 
 	if t.acl != nil && !t.acl.AllowPacket(srcIP, dstIP, proto, srcPort, dstPort, now) {
+		if t.flows != nil {
+			t.flows.RecordPacket(srcIP, dstIP, proto, srcPort, dstPort, len(pkt), true, now)
+		}
 		t.aclDroppedPackets.Add(1)
 		return
+	}
+
+	if t.flows != nil {
+		t.flows.RecordPacket(srcIP, dstIP, proto, srcPort, dstPort, len(pkt), false, now)
 	}
 
 	// 3. Decrement IPv4 TTL and forward back into WireGuard cryptokey router
