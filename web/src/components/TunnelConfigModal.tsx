@@ -213,7 +213,7 @@ function SideConfigCard({
         </div>
       )}
 
-      <pre className="p-3 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto max-h-60 leading-relaxed whitespace-pre flex-1">
+      <pre className="w-full max-w-full min-w-0 p-3 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto max-h-60 leading-relaxed whitespace-pre flex-1">
         {content}
       </pre>
 
@@ -256,8 +256,8 @@ export function TunnelConfigModal({ tunnel, vault, onClose }: TunnelConfigModalP
   ).length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-5xl w-full p-5 sm:p-6 shadow-2xl my-8 space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto overflow-x-hidden">
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-5xl w-full min-w-0 p-5 sm:p-6 shadow-2xl my-auto space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center shrink-0">

@@ -164,8 +164,8 @@ export function ConfigExportModal({ node, initialTab, vault, onClose }: ConfigEx
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-3xl w-full p-6 shadow-2xl my-8">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto overflow-x-hidden">
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl max-w-3xl w-full min-w-0 p-6 shadow-2xl my-auto">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center">
@@ -347,9 +347,9 @@ export function ConfigExportModal({ node, initialTab, vault, onClose }: ConfigEx
         ) : (
           <>
             {/* Code + Optional Local QR */}
-            <div className={`grid gap-4 ${tab === 'client_conf' && qrDataUrl ? 'md:grid-cols-3' : ''}`}>
-              <div className={tab === 'client_conf' && qrDataUrl ? 'md:col-span-2' : ''}>
-                <pre className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-emerald-200 overflow-x-auto max-h-80 leading-relaxed whitespace-pre">
+            <div className={`grid grid-cols-1 gap-4 min-w-0 ${tab === 'client_conf' && qrDataUrl ? 'md:grid-cols-3' : ''}`}>
+              <div className={`min-w-0 w-full ${tab === 'client_conf' && qrDataUrl ? 'md:col-span-2' : ''}`}>
+                <pre className="w-full max-w-full p-4 rounded-xl bg-zinc-950 border border-zinc-800 text-xs font-mono text-emerald-200 overflow-x-auto max-h-80 leading-relaxed whitespace-pre">
                   {content}
                 </pre>
               </div>

@@ -421,8 +421,8 @@ export function DashboardPage({ onNavigate, onExportNode, onOpenMonitoring }: Da
         </div>
 
         {showFw && (
-          <div className="mt-3 relative">
-            <pre className="p-4 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs font-mono text-zinc-300 overflow-x-auto">
+          <div className="mt-3 relative min-w-0">
+            <pre className="w-full max-w-full p-4 pr-20 rounded-lg bg-zinc-950 border border-zinc-800/80 text-xs font-mono text-zinc-300 overflow-x-auto">
               {fwScript}
             </pre>
             <button

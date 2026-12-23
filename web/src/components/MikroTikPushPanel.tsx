@@ -172,7 +172,7 @@ export function MikroTikPushPanel({
           </div>
 
           <div className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 flex items-center justify-between gap-2">
-            <code className="text-[11px] font-mono text-zinc-200 break-all select-all">
+            <code className="min-w-0 text-[11px] font-mono text-zinc-200 break-all select-all">
               {localUICmd}
             </code>
             <button
