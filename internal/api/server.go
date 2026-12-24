@@ -63,7 +63,7 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 		relay:           eng,
 		webFS:           distFS,
 		certFingerprint: certFingerprint,
-		sessions:        newSessionManager(),
+		sessions:        newSessionManager(st),
 		authLimiter:     newRateLimiter(5*time.Minute, 12),
 	}
 
@@ -95,6 +95,8 @@ func NewServer(cfg *config.Config, st *store.Store, eng *relay.Engine, embeddedD
 
 	mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	mux.HandleFunc("POST /api/auth/recovery-codes/regenerate", s.requireAuth(s.handleRegenerateRecoveryCodes))
+	mux.HandleFunc("POST /api/auth/sessions/revoke-others", s.requireAuth(s.handleRevokeOtherSessions))
+	mux.HandleFunc("PUT /api/security/session-policy", s.requireAuth(s.handleUpdateSessionPolicy))
 	mux.HandleFunc("GET /api/security/audit", s.requireAuth(s.handleAuditLogs))
 
 	// Static SPA (disabled completely if APIOnly == true)
@@ -167,10 +169,14 @@ func (s *Server) requireAuth(next func(w http.ResponseWriter, r *http.Request, s
 	}
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expiresAt time.Time) {
 	cookiePath := "/"
 	if s.cfg.SecretPath != "" {
 		cookiePath = s.cfg.SecretPath + "/"
+	}
+	maxAge := int(time.Until(expiresAt).Seconds())
+	if maxAge < 1 {
+		maxAge = 1
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -178,8 +184,9 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 		Path:     cookiePath,
 		HttpOnly: true,
 		Secure:   true,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionMaxTTL.Seconds()),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+		Expires:  expiresAt.UTC(),
 	})
 }
 
@@ -194,8 +201,9 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 		Path:     cookiePath,
 		HttpOnly: true,
 		Secure:   true,
-		SameSite: http.SameSiteStrictMode,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
+		Expires:  time.Unix(0, 0).UTC(),
 	})
 }
 
@@ -229,10 +237,17 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		username = sess.Username
 	}
 	mode, _ := s.store.GetArchitectureMode()
-	writeJSON(w, http.StatusOK, map[string]any{
+	policy, _ := s.store.GetSessionPolicy()
+	resp := map[string]any{
 		"initialized":   init,
 		"authenticated": auth,
 		"username":      username,
+		"sessionPolicy": map[string]any{
+			"defaultMaxTtlSec": policy.DefaultMaxTTLSec,
+			"idleTtlSec":       policy.IdleTTLSec,
+			"minMaxTtlSec":     store.MinSessionMaxTTLSec,
+			"maxMaxTtlSec":     store.MaxSessionMaxTTLSec,
+		},
 		"security": map[string]any{
 			"tlsEnabled":            true,
 			"mtlsEnabled":           s.cfg.MTLSCACert != "",
@@ -245,7 +260,21 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			"relayPortMax":          s.cfg.RelayPortMax,
 			"architectureMode":      mode,
 		},
-	})
+	}
+	if auth {
+		rem := int64(time.Until(sess.ExpiresAt).Seconds())
+		if rem < 0 {
+			rem = 0
+		}
+		resp["session"] = map[string]any{
+			"expiresAt":    sess.ExpiresAt.UTC().Format(time.RFC3339),
+			"createdAt":    sess.CreatedAt.UTC().Format(time.RFC3339),
+			"idleTtlSec":   int64(sess.IdleTTL.Seconds()),
+			"remainingSec": rem,
+			"activeCount":  s.sessions.countActive(),
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSetupInit(w http.ResponseWriter, r *http.Request) {
@@ -417,12 +446,17 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.sessions.checkAndMarkTOTPStep(step)
-	sess, err := s.sessions.create(req.Username)
+	policy, _ := s.store.GetSessionPolicy()
+	sess, err := s.sessions.create(
+		req.Username,
+		time.Duration(policy.DefaultMaxTTLSec)*time.Second,
+		time.Duration(policy.IdleTTLSec)*time.Second,
+	)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	s.setSessionCookie(w, sess.Token)
+	s.setSessionCookie(w, sess.Token, sess.ExpiresAt)
 
 	respBody := map[string]any{
 		"username":         req.Username,
@@ -447,10 +481,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Username     string `json:"username"`
-		Password     string `json:"password"`
-		TOTPCode     string `json:"totpCode"`
-		RecoveryCode string `json:"recoveryCode"`
+		Username           string `json:"username"`
+		Password           string `json:"password"`
+		TOTPCode           string `json:"totpCode"`
+		RecoveryCode       string `json:"recoveryCode"`
+		SessionDurationSec int64  `json:"sessionDurationSec"`
 	}
 	if err := decodeJSONBody(r, &req, 8*1024); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request payload")
@@ -498,18 +533,35 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.sessions.create(admin.Username)
+	policy, _ := s.store.GetSessionPolicy()
+	durSec := req.SessionDurationSec
+	if durSec <= 0 {
+		durSec = policy.DefaultMaxTTLSec
+	}
+	if durSec < store.MinSessionMaxTTLSec {
+		durSec = store.MinSessionMaxTTLSec
+	}
+	if durSec > store.MaxSessionMaxTTLSec {
+		durSec = store.MaxSessionMaxTTLSec
+	}
+	sess, err := s.sessions.create(
+		admin.Username,
+		time.Duration(durSec)*time.Second,
+		time.Duration(policy.IdleTTLSec)*time.Second,
+	)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
-	s.setSessionCookie(w, sess.Token)
+	s.setSessionCookie(w, sess.Token, sess.ExpiresAt)
 	_ = s.store.AddAuditLog("LOGIN_OK", "Admin session started")
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":          true,
 		"username":               admin.Username,
 		"remainingRecoveryCodes": len(admin.RecoveryCodeHashs),
+		"sessionExpiresAt":       sess.ExpiresAt.UTC().Format(time.RFC3339),
+		"sessionDurationSec":     durSec,
 	})
 }
 
@@ -1168,9 +1220,45 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, se
 		writeJSONError(w, http.StatusInternalServerError, "failed to update password")
 		return
 	}
-	s.sessions.revokeAllExcept(sess.Token)
+	s.sessions.revokeAllExcept(sess.TokenHash)
 	_ = s.store.AddAuditLog("PASSWORD_CHANGE", "Admin login password rotated")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleUpdateSessionPolicy(w http.ResponseWriter, r *http.Request, _ *session) {
+	var req struct {
+		DefaultMaxTTLSec int64 `json:"defaultMaxTtlSec"`
+		IdleTTLSec       int64 `json:"idleTtlSec"`
+	}
+	if err := decodeJSONBody(r, &req, 8*1024); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	policy := store.SessionPolicy{
+		DefaultMaxTTLSec: req.DefaultMaxTTLSec,
+		IdleTTLSec:       req.IdleTTLSec,
+	}
+	if err := s.store.SetSessionPolicy(policy); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.sessions.updateIdleTTL(time.Duration(policy.IdleTTLSec) * time.Second)
+	_ = s.store.AddAuditLog("SESSION_POLICY_UPDATE", fmt.Sprintf("Session policy updated (default=%ds idle=%ds)", policy.DefaultMaxTTLSec, policy.IdleTTLSec))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"defaultMaxTtlSec": policy.DefaultMaxTTLSec,
+		"idleTtlSec":       policy.IdleTTLSec,
+		"minMaxTtlSec":     store.MinSessionMaxTTLSec,
+		"maxMaxTtlSec":     store.MaxSessionMaxTTLSec,
+	})
+}
+
+func (s *Server) handleRevokeOtherSessions(w http.ResponseWriter, r *http.Request, sess *session) {
+	s.sessions.revokeAllExcept(sess.TokenHash)
+	_ = s.store.AddAuditLog("SESSIONS_REVOKED", "Other active admin sessions revoked")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"activeCount": s.sessions.countActive(),
+	})
 }
 
 func (s *Server) handleRegenerateRecoveryCodes(w http.ResponseWriter, r *http.Request, _ *session) {

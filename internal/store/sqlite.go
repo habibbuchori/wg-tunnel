@@ -102,6 +102,30 @@ type VPSHubState struct {
 	UpdatedAt     string `json:"updatedAt"`
 }
 
+const (
+	DefaultSessionMaxTTLSec int64 = 24 * 3600      // 24 hours
+	MinSessionMaxTTLSec     int64 = 3600           // 1 hour
+	MaxSessionMaxTTLSec     int64 = 30 * 24 * 3600 // 30 days
+	MinSessionIdleTTLSec    int64 = 900            // 15 minutes (0 = disabled, follows expires_at)
+)
+
+// SessionRecord stores a hashed admin login session in SQLite so sessions survive
+// browser refreshes and VPS restarts. Plaintext session tokens are never persisted.
+type SessionRecord struct {
+	TokenHash  string
+	Username   string
+	CreatedAt  int64
+	LastSeen   int64
+	ExpiresAt  int64
+	IdleTTLSec int64
+}
+
+// SessionPolicy stores configurable login session TTL defaults in system_settings.
+type SessionPolicy struct {
+	DefaultMaxTTLSec int64 `json:"defaultMaxTtlSec"`
+	IdleTTLSec       int64 `json:"idleTtlSec"`
+}
+
 // HubFlowRecord stores an aggregated IP/port traffic flow bucket for vps_hub mode.
 // Strictly wiped when switching back to zero_knowledge mode.
 type HubFlowRecord struct {
@@ -288,6 +312,17 @@ CREATE TABLE IF NOT EXISTS hub_traffic_flows (
 
 CREATE INDEX IF NOT EXISTS idx_hub_traffic_flows_bucket ON hub_traffic_flows(bucket_ts);
 CREATE INDEX IF NOT EXISTS idx_hub_traffic_flows_last_seen ON hub_traffic_flows(last_seen DESC);
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+	token_hash TEXT PRIMARY KEY,
+	username TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	idle_ttl_sec INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 `
 	_, err := s.db.Exec(schema)
 	return err
@@ -1182,5 +1217,132 @@ func (s *Store) QueryHubFlows(sinceTs int64, f HubFlowFilter) ([]HubFlowRecord, 
 // PruneHubFlows removes hourly flow buckets older than cutoffTs.
 func (s *Store) PruneHubFlows(cutoffTs int64) error {
 	_, err := s.db.Exec(`DELETE FROM hub_traffic_flows WHERE bucket_ts < ?`, cutoffTs)
+	return err
+}
+
+// CreateSession inserts a persistent hashed admin session record.
+func (s *Store) CreateSession(rec SessionRecord) error {
+	_, err := s.db.Exec(`
+		INSERT INTO admin_sessions (token_hash, username, created_at, last_seen, expires_at, idle_ttl_sec)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		rec.TokenHash, rec.Username, rec.CreatedAt, rec.LastSeen, rec.ExpiresAt, rec.IdleTTLSec,
+	)
+	return err
+}
+
+// GetSession loads a persistent hashed admin session record by its SHA-256 token hash.
+func (s *Store) GetSession(tokenHash string) (*SessionRecord, error) {
+	var rec SessionRecord
+	err := s.db.QueryRow(`
+		SELECT token_hash, username, created_at, last_seen, expires_at, idle_ttl_sec
+		FROM admin_sessions WHERE token_hash = ?`,
+		tokenHash,
+	).Scan(&rec.TokenHash, &rec.Username, &rec.CreatedAt, &rec.LastSeen, &rec.ExpiresAt, &rec.IdleTTLSec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// TouchSession updates the last_seen timestamp for an active session.
+func (s *Store) TouchSession(tokenHash string, lastSeen int64) error {
+	_, err := s.db.Exec(`UPDATE admin_sessions SET last_seen = ? WHERE token_hash = ?`, lastSeen, tokenHash)
+	return err
+}
+
+// UpdateSessionsIdleTTL updates idle_ttl_sec across all existing persistent sessions.
+func (s *Store) UpdateSessionsIdleTTL(idleTTLSec int64) error {
+	_, err := s.db.Exec(`UPDATE admin_sessions SET idle_ttl_sec = ?`, idleTTLSec)
+	return err
+}
+
+// DeleteSession removes a single session record.
+func (s *Store) DeleteSession(tokenHash string) error {
+	_, err := s.db.Exec(`DELETE FROM admin_sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+// DeleteSessionsExcept revokes every session except keepTokenHash.
+func (s *Store) DeleteSessionsExcept(keepTokenHash string) error {
+	_, err := s.db.Exec(`DELETE FROM admin_sessions WHERE token_hash <> ?`, keepTokenHash)
+	return err
+}
+
+// DeleteAllSessions removes every persistent admin session.
+func (s *Store) DeleteAllSessions() error {
+	_, err := s.db.Exec(`DELETE FROM admin_sessions`)
+	return err
+}
+
+// PruneExpiredSessions removes sessions past their absolute expiry or idle TTL.
+func (s *Store) PruneExpiredSessions(nowUnix int64) error {
+	_, err := s.db.Exec(`
+		DELETE FROM admin_sessions
+		WHERE expires_at <= ? OR (idle_ttl_sec > 0 AND (? - last_seen) > idle_ttl_sec)`,
+		nowUnix, nowUnix,
+	)
+	return err
+}
+
+// CountActiveSessions returns the count of non-expired admin sessions at nowUnix.
+func (s *Store) CountActiveSessions(nowUnix int64) (int, error) {
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(1) FROM admin_sessions
+		WHERE expires_at > ? AND (idle_ttl_sec <= 0 OR (? - last_seen) <= idle_ttl_sec)`,
+		nowUnix, nowUnix,
+	).Scan(&count)
+	return count, err
+}
+
+// GetSessionPolicy reads the persisted session policy from system_settings, applying safe defaults & bounds.
+func (s *Store) GetSessionPolicy() (SessionPolicy, error) {
+	def := SessionPolicy{
+		DefaultMaxTTLSec: DefaultSessionMaxTTLSec,
+		IdleTTLSec:       0,
+	}
+	var raw string
+	err := s.db.QueryRow(`SELECT value FROM system_settings WHERE key = 'session_policy'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return def, nil
+	}
+	if err != nil {
+		return def, err
+	}
+	var p SessionPolicy
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return def, nil
+	}
+	if p.DefaultMaxTTLSec < MinSessionMaxTTLSec || p.DefaultMaxTTLSec > MaxSessionMaxTTLSec {
+		p.DefaultMaxTTLSec = DefaultSessionMaxTTLSec
+	}
+	if p.IdleTTLSec < 0 || (p.IdleTTLSec > 0 && (p.IdleTTLSec < MinSessionIdleTTLSec || p.IdleTTLSec > MaxSessionMaxTTLSec)) {
+		p.IdleTTLSec = 0
+	}
+	return p, nil
+}
+
+// SetSessionPolicy validates and persists the admin login session TTL policy.
+func (s *Store) SetSessionPolicy(p SessionPolicy) error {
+	if p.DefaultMaxTTLSec < MinSessionMaxTTLSec || p.DefaultMaxTTLSec > MaxSessionMaxTTLSec {
+		return fmt.Errorf("defaultMaxTtlSec must be between %d and %d", MinSessionMaxTTLSec, MaxSessionMaxTTLSec)
+	}
+	if p.IdleTTLSec != 0 && (p.IdleTTLSec < MinSessionIdleTTLSec || p.IdleTTLSec > MaxSessionMaxTTLSec) {
+		return fmt.Errorf("idleTtlSec must be 0 or between %d and %d", MinSessionIdleTTLSec, MaxSessionMaxTTLSec)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err = s.db.Exec(`
+		INSERT INTO system_settings (key, value, updated_at)
+		VALUES ('session_policy', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		string(raw), now,
+	)
 	return err
 }

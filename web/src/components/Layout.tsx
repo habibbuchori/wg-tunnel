@@ -11,6 +11,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { formatRemainingDuration } from '../crypto/quickUnlock';
 
 export type NavTab = 'dashboard' | 'monitoring' | 'groups' | 'nodes' | 'tunnels' | 'settings';
 
@@ -30,7 +31,17 @@ const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ c
 ];
 
 export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
-  const { status, runtime, architectureMode, vaultMeta, savingVault, lockVault, logout } = useApp();
+  const {
+    status,
+    runtime,
+    architectureMode,
+    vaultMeta,
+    savingVault,
+    sessionRemainingSec,
+    vaultAutoLockMinutes,
+    lockVault,
+    logout,
+  } = useApp();
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
@@ -81,11 +92,16 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
               <span className="text-xs text-emerald-400/90 animate-pulse mr-1">Menyimpan...</span>
             ) : (
               <span
-                title={`Vault E2EE AES-256-GCM v${vaultMeta?.version ?? 1} · 0 WG Keys di VPS`}
+                title={`Vault E2EE AES-256-GCM v${vaultMeta?.version ?? 1} · 0 WG Keys di VPS${sessionRemainingSec !== null ? ` · Sisa sesi ${formatRemainingDuration(sessionRemainingSec)}` : ''}`}
                 className="hidden sm:inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-zinc-900 text-zinc-400 border border-zinc-800/90"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 <span>E2EE v{vaultMeta?.version ?? 1}</span>
+                {sessionRemainingSec !== null && (
+                  <span className="hidden lg:inline text-zinc-500 font-mono">
+                    · {formatRemainingDuration(sessionRemainingSec)}
+                  </span>
+                )}
                 {runtime.mode === 'local-ui' && (
                   <span className="text-emerald-400 font-medium">· Local UI</span>
                 )}
@@ -99,7 +115,7 @@ export function Layout({ activeTab, onSelectTab, children }: LayoutProps) {
             <button
               type="button"
               onClick={lockVault}
-              title="Kunci Vault (hapus kunci dari RAM browser)"
+              title={`Kunci Vault (hapus kunci dari RAM browser · auto-lock ${vaultAutoLockMinutes} mnt)`}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 transition-colors cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5 text-zinc-400" />

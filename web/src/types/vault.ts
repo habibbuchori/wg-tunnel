@@ -36,6 +36,7 @@ export interface NetworkSettings {
   vpnCidr: string;       // e.g. "10.100.0.0/24"
   defaultDns: string;    // e.g. "1.1.1.1"
   defaultKeepalive: number; // default 25s
+  vaultAutoLockMinutes?: number; // Browser Vault inactivity auto-lock (minutes, default 15)
   hub?: VpsHubSettings;  // Populated when architectureMode === 'vps_hub'
 }
 
@@ -467,10 +468,35 @@ export interface MikroTikConnectionsResponse {
   connections: MikroTikLiveConnection[];
 }
 
+export interface SessionInfo {
+  expiresAt: string;
+  createdAt: string;
+  idleTtlSec: number;
+  remainingSec: number;
+  activeCount: number;
+}
+
+export interface SessionPolicy {
+  defaultMaxTtlSec: number;
+  idleTtlSec: number;
+  minMaxTtlSec: number;
+  maxMaxTtlSec: number;
+}
+
+export interface QuickUnlockStatus {
+  enabled: boolean;
+  expiresAt: number | null;
+  remainingAttempts: number;
+  maxAttempts: number;
+  vaultSalt: string | null;
+}
+
 export interface ServerStatus {
   initialized: boolean;
   authenticated: boolean;
   username: string;
+  session?: SessionInfo;
+  sessionPolicy?: SessionPolicy;
   security: SecurityPosture;
 }
 

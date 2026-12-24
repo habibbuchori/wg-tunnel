@@ -1,17 +1,37 @@
-import React, { useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Clock, Lock, ShieldCheck } from 'lucide-react';
 import { apiClient } from '../api/client';
+import { formatRemainingDuration } from '../crypto/quickUnlock';
 import { useApp } from '../context/AppContext';
 
+const SESSION_DURATION_PRESETS: Array<{ sec: number; label: string }> = [
+  { sec: 4 * 3600, label: '4 jam' },
+  { sec: 12 * 3600, label: '12 jam' },
+  { sec: 24 * 3600, label: '1 hari (24 jam)' },
+  { sec: 7 * 86400, label: '7 hari' },
+  { sec: 30 * 86400, label: '30 hari' },
+];
+
 export function LoginPage() {
-  const { runtime, refreshStatus } = useApp();
+  const { runtime, status, refreshStatus } = useApp();
+  const defaultSec = status?.sessionPolicy?.defaultMaxTtlSec ?? 24 * 3600;
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [useRecovery, setUseRecovery] = useState(false);
   const [totpCode, setTotpCode] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
+  const [sessionDurationSec, setSessionDurationSec] = useState<number>(defaultSec);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const durationOptions = useMemo(() => {
+    const hasDefault = SESSION_DURATION_PRESETS.some((p) => p.sec === defaultSec);
+    if (hasDefault) return SESSION_DURATION_PRESETS;
+    return [
+      ...SESSION_DURATION_PRESETS,
+      { sec: defaultSec, label: `${formatRemainingDuration(defaultSec)} (default)` },
+    ].sort((a, b) => a.sec - b.sec);
+  }, [defaultSec]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -23,6 +43,7 @@ export function LoginPage() {
         password,
         totpCode: useRecovery ? undefined : totpCode.trim(),
         recoveryCode: useRecovery ? recoveryCode.trim() : undefined,
+        sessionDurationSec,
       });
       await refreshStatus();
     } catch (err) {
@@ -133,6 +154,27 @@ export function LoginPage() {
               />
             </div>
           )}
+
+          <div>
+            <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-300 mb-1">
+              <Clock className="w-3.5 h-3.5 text-zinc-400" />
+              Batas Waktu Sesi Login
+            </label>
+            <select
+              value={sessionDurationSec}
+              onChange={(e) => setSessionDurationSec(Number(e.target.value))}
+              className="w-full px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
+            >
+              {durationOptions.map((opt) => (
+                <option key={opt.sec} value={opt.sec}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-zinc-500 mt-1.5 leading-relaxed">
+              Selama sesi aktif, refresh halaman tidak meminta login/2FA ulang — cukup masukkan PIN Unlock (6 digit) atau Master Passphrase Vault.
+            </p>
+          </div>
 
           <button
             type="submit"

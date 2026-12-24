@@ -14,6 +14,7 @@ import type {
   RelayInfo,
   RelayProbeResult,
   ServerStatus,
+  SessionPolicy,
   VpsHubSettings,
 } from '../types/vault';
 
@@ -124,7 +125,14 @@ export const apiClient = {
     password: string;
     totpCode?: string;
     recoveryCode?: string;
-  }): Promise<{ authenticated: boolean; username: string; remainingRecoveryCodes: number }> {
+    sessionDurationSec?: number;
+  }): Promise<{
+    authenticated: boolean;
+    username: string;
+    remainingRecoveryCodes: number;
+    sessionExpiresAt?: string;
+    sessionDurationSec?: number;
+  }> {
     return request('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -205,6 +213,19 @@ export const apiClient = {
     return request('/api/auth/recovery-codes/regenerate', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  updateSessionPolicy(payload: { defaultMaxTtlSec: number; idleTtlSec: number }): Promise<SessionPolicy> {
+    return request<SessionPolicy>('/api/security/session-policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revokeOtherSessions(): Promise<{ ok: boolean; activeCount: number }> {
+    return request<{ ok: boolean; activeCount: number }>('/api/auth/sessions/revoke-others', {
+      method: 'POST',
     });
   },
 

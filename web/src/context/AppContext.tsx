@@ -2,10 +2,21 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { ApiError, apiClient, getRuntimeMeta, type RuntimeMeta } from '../api/client';
 import { decryptVault, DEFAULT_KDF_ITERATIONS, encryptVault } from '../crypto/vaultCrypto';
 import { computeRelayRates, buildVpsHubSyncPayload } from '../generators/networkUtils';
+import {
+  clearQuickUnlockRecord,
+  createQuickUnlockRecord,
+  loadQuickUnlockRecord,
+  QUICK_PIN_MAX_ATTEMPTS,
+  QuickUnlockError,
+  recordQuickUnlockFailure,
+  saveQuickUnlockRecord,
+  unwrapQuickUnlockRecord,
+} from '../crypto/quickUnlock';
 import type {
   ArchitectureMode,
   EncryptedVaultPayload,
   HubStatusResponse,
+  QuickUnlockStatus,
   RelayInfo,
   RelayLiveRate,
   ServerStatus,
@@ -14,9 +25,17 @@ import type {
   VaultData,
 } from '../types/vault';
 
-const AUTO_LOCK_MS = 15 * 60 * 1000; // 15 minutes inactivity auto-lock
+const DEFAULT_AUTO_LOCK_MINUTES = 15;
 const MAX_HISTORY_POINTS = 30; // ~60 seconds at 2s interval
 const MAX_TRAFFIC_EVENTS = 50;
+
+const EMPTY_QUICK_UNLOCK: QuickUnlockStatus = {
+  enabled: false,
+  expiresAt: null,
+  remainingAttempts: QUICK_PIN_MAX_ATTEMPTS,
+  maxAttempts: QUICK_PIN_MAX_ATTEMPTS,
+  vaultSalt: null,
+};
 
 interface AppContextValue {
   loading: boolean;
@@ -39,8 +58,14 @@ interface AppContextValue {
   trafficEvents: TrafficActivityEvent[];
   clearTrafficEvents: () => void;
   portRange: { min: number; max: number };
+  sessionRemainingSec: number | null;
+  vaultAutoLockMinutes: number;
+  quickUnlock: QuickUnlockStatus;
 
-  unlockVault: (passphrase: string) => Promise<void>;
+  unlockVault: (passphrase: string, quickPinOpts?: { pin: string; ttlSec: number }) => Promise<void>;
+  unlockVaultWithPin: (pin: string) => Promise<void>;
+  setupQuickUnlockPin: (pin: string, ttlSec: number) => Promise<void>;
+  clearQuickUnlockPin: () => void;
   lockVault: () => void;
   logout: () => Promise<void>;
   setUnlockedAfterSetup: (data: VaultData, payload: EncryptedVaultPayload, passphrase: string) => void;
@@ -74,9 +99,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [trafficHistory, setTrafficHistory] = useState<TrafficHistoryPoint[]>([]);
   const [trafficEvents, setTrafficEvents] = useState<TrafficActivityEvent[]>([]);
   const [portRange, setPortRange] = useState<{ min: number; max: number }>({ min: 40000, max: 49999 });
+  const [sessionRemainingSec, setSessionRemainingSec] = useState<number | null>(null);
+  const [quickUnlock, setQuickUnlock] = useState<QuickUnlockStatus>(EMPTY_QUICK_UNLOCK);
 
   const architectureMode: ArchitectureMode =
     status?.security?.architectureMode === 'vps_hub' ? 'vps_hub' : 'zero_knowledge';
+  const vaultAutoLockMinutes = Math.max(
+    1,
+    Math.min(480, vault?.settings.vaultAutoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES),
+  );
 
   // Master passphrase & live telemetry baselines live ONLY in volatile React refs
   const passphraseRef = useRef<string | null>(null);
@@ -87,6 +118,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearError = useCallback(() => setError(null), []);
   const clearTrafficEvents = useCallback(() => setTrafficEvents([]), []);
+
+  const syncQuickUnlockState = useCallback(
+    (username?: string) => {
+      if (!username) {
+        setQuickUnlock(EMPTY_QUICK_UNLOCK);
+        return;
+      }
+      const rec = loadQuickUnlockRecord(runtime.basePath, username);
+      if (!rec) {
+        setQuickUnlock(EMPTY_QUICK_UNLOCK);
+        return;
+      }
+      setQuickUnlock({
+        enabled: true,
+        expiresAt: rec.expiresAt,
+        remainingAttempts: Math.max(0, rec.maxAttempts - rec.failedAttempts),
+        maxAttempts: rec.maxAttempts,
+        vaultSalt: rec.vaultSalt,
+      });
+    },
+    [runtime.basePath],
+  );
+
+  const computeQuickPinExpiresAt = useCallback(
+    (ttlSec: number) => {
+      const now = Date.now();
+      const serverExpMs = status?.session?.expiresAt ? Date.parse(status.session.expiresAt) : NaN;
+      const desiredMs = ttlSec <= 0
+        ? (Number.isFinite(serverExpMs) ? serverExpMs : now + 24 * 3600 * 1000)
+        : now + ttlSec * 1000;
+      if (Number.isFinite(serverExpMs)) {
+        return Math.min(desiredMs, serverExpMs);
+      }
+      return desiredMs;
+    },
+    [status?.session?.expiresAt],
+  );
+
+  const clearQuickUnlockPin = useCallback(() => {
+    if (status?.username) {
+      clearQuickUnlockRecord(runtime.basePath, status.username);
+    } else {
+      clearQuickUnlockRecord(runtime.basePath);
+    }
+    setQuickUnlock(EMPTY_QUICK_UNLOCK);
+  }, [runtime.basePath, status?.username]);
 
   const lockVault = useCallback(() => {
     passphraseRef.current = null;
@@ -110,6 +187,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       if (!s.authenticated) {
         lockVault();
+        clearQuickUnlockRecord(runtime.basePath);
+        setQuickUnlock(EMPTY_QUICK_UNLOCK);
+        setSessionRemainingSec(null);
+      } else {
+        if (s.session?.expiresAt) {
+          const expMs = Date.parse(s.session.expiresAt);
+          setSessionRemainingSec(
+            Number.isFinite(expMs) ? Math.max(0, Math.floor((expMs - Date.now()) / 1000)) : s.session.remainingSec,
+          );
+        } else {
+          setSessionRemainingSec(null);
+        }
+        syncQuickUnlockState(s.username);
       }
       return s;
     } catch (err) {
@@ -117,7 +207,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setError(msg);
       return null;
     }
-  }, [lockVault]);
+  }, [lockVault, runtime.basePath, syncQuickUnlockState]);
 
   const refreshRelays = useCallback(async () => {
     try {
@@ -253,16 +343,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(timer);
   }, [vault, status?.authenticated, architectureMode, refreshRelays, refreshHubStatus]);
 
-  // Auto-lock vault after 15 minutes of user inactivity
+  // Refresh session countdown & local Quick Unlock PIN expiry every 30s
+  useEffect(() => {
+    if (!status?.authenticated) return;
+    const tick = () => {
+      syncQuickUnlockState(status.username);
+      if (status.session?.expiresAt) {
+        const expMs = Date.parse(status.session.expiresAt);
+        if (Number.isFinite(expMs)) {
+          const rem = Math.max(0, Math.floor((expMs - Date.now()) / 1000));
+          setSessionRemainingSec(rem);
+          if (rem === 0) {
+            void refreshStatus();
+          }
+        }
+      }
+    };
+    const timer = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(timer);
+  }, [status?.authenticated, status?.username, status?.session?.expiresAt, syncQuickUnlockState, refreshStatus]);
+
+  // Auto-lock vault after configured user inactivity timeout
   useEffect(() => {
     if (!vault) return;
+    const autoLockMs = vaultAutoLockMinutes * 60 * 1000;
+    lastActivityRef.current = Date.now();
     const bump = () => {
       lastActivityRef.current = Date.now();
     };
     const events = ['mousemove', 'keydown', 'click', 'touchstart'];
     events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
     const checker = window.setInterval(() => {
-      if (Date.now() - lastActivityRef.current > AUTO_LOCK_MS) {
+      if (Date.now() - lastActivityRef.current > autoLockMs) {
         lockVault();
       }
     }, 15_000);
@@ -270,43 +382,169 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       events.forEach((ev) => window.removeEventListener(ev, bump));
       window.clearInterval(checker);
     };
-  }, [vault, lockVault]);
+  }, [vault, vaultAutoLockMinutes, lockVault]);
 
-  const unlockVault = useCallback(async (passphrase: string) => {
-    const encrypted = await apiClient.getVault();
-    const decrypted = await decryptVault(encrypted, passphrase);
-    passphraseRef.current = passphrase;
-    lastActivityRef.current = Date.now();
-    setVault(decrypted);
-    setVaultMeta({
-      salt: encrypted.salt,
-      iterations: encrypted.iterations,
-      version: encrypted.version,
-      updatedAt: encrypted.updatedAt,
-    });
-    if (architectureMode === 'vps_hub') {
-      const hs = await refreshHubStatus();
-      if (hs?.hub?.publicKey) {
-        setVault((prev) =>
-          prev
-            ? {
-                ...prev,
-                settings: {
-                  ...prev.settings,
-                  hub: {
-                    publicKey: hs.hub.publicKey,
-                    listenPort: hs.hub.listenPort,
-                    hubIp: hs.hub.hubIp,
+  const applyUnlockedVault = useCallback(
+    async (encrypted: EncryptedVaultPayload, decrypted: VaultData, passphrase: string) => {
+      passphraseRef.current = passphrase;
+      lastActivityRef.current = Date.now();
+      setVault(decrypted);
+      setVaultMeta({
+        salt: encrypted.salt,
+        iterations: encrypted.iterations,
+        version: encrypted.version,
+        updatedAt: encrypted.updatedAt,
+      });
+      if (architectureMode === 'vps_hub') {
+        const hs = await refreshHubStatus();
+        if (hs?.hub?.publicKey) {
+          setVault((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    hub: {
+                      publicKey: hs.hub.publicKey,
+                      listenPort: hs.hub.listenPort,
+                      hubIp: hs.hub.hubIp,
+                    },
                   },
-                },
-              }
-            : prev,
-        );
+                }
+              : prev,
+          );
+        }
+      } else {
+        await refreshRelays();
       }
-    } else {
-      await refreshRelays();
-    }
-  }, [architectureMode, refreshHubStatus, refreshRelays]);
+    },
+    [architectureMode, refreshHubStatus, refreshRelays],
+  );
+
+  const unlockVault = useCallback(
+    async (passphrase: string, quickPinOpts?: { pin: string; ttlSec: number }) => {
+      let encrypted: EncryptedVaultPayload;
+      try {
+        encrypted = await apiClient.getVault();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          lockVault();
+          await refreshStatus();
+        }
+        throw err;
+      }
+      const decrypted = await decryptVault(encrypted, passphrase);
+      if (quickPinOpts && status?.username) {
+        const expiresAt = computeQuickPinExpiresAt(quickPinOpts.ttlSec);
+        if (expiresAt > Date.now()) {
+          const rec = await createQuickUnlockRecord({
+            passphrase,
+            pin: quickPinOpts.pin,
+            username: status.username,
+            vaultSalt: encrypted.salt,
+            expiresAt,
+          });
+          saveQuickUnlockRecord(runtime.basePath, rec);
+          syncQuickUnlockState(status.username);
+        }
+      } else if (status?.username) {
+        const existing = loadQuickUnlockRecord(runtime.basePath, status.username);
+        if (existing && existing.vaultSalt !== encrypted.salt) {
+          clearQuickUnlockRecord(runtime.basePath, status.username);
+          setQuickUnlock(EMPTY_QUICK_UNLOCK);
+        }
+      }
+      await applyUnlockedVault(encrypted, decrypted, passphrase);
+    },
+    [
+      applyUnlockedVault,
+      computeQuickPinExpiresAt,
+      lockVault,
+      refreshStatus,
+      runtime.basePath,
+      status?.username,
+      syncQuickUnlockState,
+    ],
+  );
+
+  const unlockVaultWithPin = useCallback(
+    async (pin: string) => {
+      const username = status?.username;
+      if (!username) {
+        throw new Error('Sesi login tidak ditemukan. Silakan login ulang.');
+      }
+      const rec = loadQuickUnlockRecord(runtime.basePath, username);
+      if (!rec) {
+        setQuickUnlock(EMPTY_QUICK_UNLOCK);
+        throw new Error('PIN Unlock tidak tersedia atau sudah kedaluwarsa. Masukkan Master Passphrase.');
+      }
+
+      let encrypted: EncryptedVaultPayload;
+      try {
+        encrypted = await apiClient.getVault();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          lockVault();
+          await refreshStatus();
+        }
+        throw err;
+      }
+
+      let passphrase: string;
+      try {
+        passphrase = await unwrapQuickUnlockRecord(rec, pin, encrypted.salt);
+      } catch (err) {
+        if (err instanceof QuickUnlockError) {
+          if (err.code === 'wrong_pin') {
+            const fail = recordQuickUnlockFailure(runtime.basePath, rec);
+            syncQuickUnlockState(username);
+            if (fail.wiped) {
+              throw new Error(
+                'PIN salah 5 kali — PIN lokal telah dihapus demi keamanan. Masukkan Master Passphrase.',
+              );
+            }
+            throw new Error(`PIN Unlock salah. Sisa percobaan: ${fail.remainingAttempts} kali.`);
+          }
+          if (
+            err.code === 'expired' ||
+            err.code === 'locked_out' ||
+            err.code === 'vault_salt_mismatch' ||
+            err.code === 'corrupted'
+          ) {
+            clearQuickUnlockRecord(runtime.basePath, username);
+            setQuickUnlock(EMPTY_QUICK_UNLOCK);
+          }
+        }
+        throw err;
+      }
+
+      const decrypted = await decryptVault(encrypted, passphrase);
+      await applyUnlockedVault(encrypted, decrypted, passphrase);
+    },
+    [applyUnlockedVault, lockVault, refreshStatus, runtime.basePath, status?.username, syncQuickUnlockState],
+  );
+
+  const setupQuickUnlockPin = useCallback(
+    async (pin: string, ttlSec: number) => {
+      if (!vault || !vaultMeta || !passphraseRef.current || !status?.username) {
+        throw new Error('Vault harus terbuka untuk mengaktifkan PIN Unlock.');
+      }
+      const expiresAt = computeQuickPinExpiresAt(ttlSec);
+      if (expiresAt <= Date.now()) {
+        throw new Error('Sisa masa berlaku sesi terlalu singkat. Silakan login ulang.');
+      }
+      const rec = await createQuickUnlockRecord({
+        passphrase: passphraseRef.current,
+        pin,
+        username: status.username,
+        vaultSalt: vaultMeta.salt,
+        expiresAt,
+      });
+      saveQuickUnlockRecord(runtime.basePath, rec);
+      syncQuickUnlockState(status.username);
+    },
+    [computeQuickPinExpiresAt, runtime.basePath, status?.username, syncQuickUnlockState, vault, vaultMeta],
+  );
 
   const setUnlockedAfterSetup = useCallback(
     (data: VaultData, payload: EncryptedVaultPayload, passphrase: string) => {
@@ -327,10 +565,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiClient.logout();
     } finally {
+      clearQuickUnlockRecord(runtime.basePath);
+      setQuickUnlock(EMPTY_QUICK_UNLOCK);
+      setSessionRemainingSec(null);
       lockVault();
       await refreshStatus();
     }
-  }, [lockVault, refreshStatus]);
+  }, [lockVault, refreshStatus, runtime.basePath]);
 
   const saveVault = useCallback(
     async (mutator: (draft: VaultData) => VaultData): Promise<VaultData> => {
@@ -439,6 +680,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           expectedVersion: vaultMeta.version,
         });
         passphraseRef.current = newPassphrase;
+        clearQuickUnlockRecord(runtime.basePath);
+        setQuickUnlock(EMPTY_QUICK_UNLOCK);
         setVaultMeta({
           salt: encrypted.salt,
           iterations: encrypted.iterations,
@@ -449,7 +692,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSavingVault(false);
       }
     },
-    [vault, vaultMeta],
+    [runtime.basePath, vault, vaultMeta],
   );
 
   const exportEncryptedBackup = useCallback(async () => {
@@ -518,7 +761,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         trafficEvents,
         clearTrafficEvents,
         portRange,
+        sessionRemainingSec,
+        vaultAutoLockMinutes,
+        quickUnlock,
         unlockVault,
+        unlockVaultWithPin,
+        setupQuickUnlockPin,
+        clearQuickUnlockPin,
         lockVault,
         logout,
         setUnlockedAfterSetup,

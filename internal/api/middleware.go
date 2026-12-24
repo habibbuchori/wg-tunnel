@@ -1,7 +1,9 @@
 package api
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -11,86 +13,211 @@ import (
 
 	"wg-panel/internal/config"
 	"wg-panel/internal/crypto"
+	"wg-panel/internal/store"
 )
 
 const (
-	sessionCookieName = "wgp_session"
-	sessionIdleTTL    = 4 * time.Hour
-	sessionMaxTTL     = 12 * time.Hour
+	sessionCookieName    = "wgp_session"
+	sessionTouchInterval = 30 * time.Second
 )
 
-type session struct {
-	Token     string
-	Username  string
-	CreatedAt time.Time
-	LastSeen  time.Time
+func hashSessionToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
-// sessionManager stores all active login sessions strictly in volatile RAM.
-// Restarting the VPS process invalidates every session automatically.
+type session struct {
+	Token       string
+	TokenHash   string
+	Username    string
+	CreatedAt   time.Time
+	LastSeen    time.Time
+	LastTouchDB time.Time
+	ExpiresAt   time.Time
+	IdleTTL     time.Duration
+}
+
+// sessionManager caches active login sessions in RAM backed by SQLite (SHA-256 token hashes only),
+// so sessions survive browser refreshes and VPS container restarts while expiring cleanly.
 type sessionManager struct {
 	mu           sync.Mutex
-	sessions     map[string]*session
+	store        *store.Store
+	sessions     map[string]*session // keyed by SHA-256 TokenHash
 	lastTOTPStep int64
 }
 
-func newSessionManager() *sessionManager {
+func newSessionManager(st *store.Store) *sessionManager {
 	return &sessionManager{
+		store:    st,
 		sessions: make(map[string]*session),
 	}
 }
 
-func (m *sessionManager) create(username string) (*session, error) {
+func (m *sessionManager) create(username string, maxTTL, idleTTL time.Duration) (*session, error) {
+	if maxTTL <= 0 {
+		maxTTL = time.Duration(store.DefaultSessionMaxTTLSec) * time.Second
+	}
+	if idleTTL < 0 {
+		idleTTL = 0
+	}
 	tok, err := crypto.RandomTokenHex(32)
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	tokenHash := hashSessionToken(tok)
+	now := time.Now().UTC().Truncate(time.Second)
+	expiresAt := now.Add(maxTTL)
+
+	if m.store != nil {
+		_ = m.store.PruneExpiredSessions(now.Unix())
+		if err := m.store.CreateSession(store.SessionRecord{
+			TokenHash:  tokenHash,
+			Username:   username,
+			CreatedAt:  now.Unix(),
+			LastSeen:   now.Unix(),
+			ExpiresAt:  expiresAt.Unix(),
+			IdleTTLSec: int64(idleTTL.Seconds()),
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	s := &session{
-		Token:     tok,
-		Username:  username,
-		CreatedAt: now,
-		LastSeen:  now,
+		Token:       tok,
+		TokenHash:   tokenHash,
+		Username:    username,
+		CreatedAt:   now,
+		LastSeen:    now,
+		LastTouchDB: now,
+		ExpiresAt:   expiresAt,
+		IdleTTL:     idleTTL,
 	}
 	m.mu.Lock()
-	m.sessions[tok] = s
+	m.sessions[tokenHash] = s
 	m.mu.Unlock()
-	return s, nil
+
+	cp := *s
+	return &cp, nil
 }
 
 func (m *sessionManager) get(token string) (*session, bool) {
 	if token == "" {
 		return nil, false
 	}
-	now := time.Now()
+	tokenHash := hashSessionToken(token)
+	now := time.Now().UTC()
+
+	m.mu.Lock()
+	s, ok := m.sessions[tokenHash]
+	m.mu.Unlock()
+
+	if !ok && m.store != nil {
+		rec, err := m.store.GetSession(tokenHash)
+		if err != nil {
+			return nil, false
+		}
+		s = &session{
+			Token:       token,
+			TokenHash:   rec.TokenHash,
+			Username:    rec.Username,
+			CreatedAt:   time.Unix(rec.CreatedAt, 0).UTC(),
+			LastSeen:    time.Unix(rec.LastSeen, 0).UTC(),
+			LastTouchDB: time.Unix(rec.LastSeen, 0).UTC(),
+			ExpiresAt:   time.Unix(rec.ExpiresAt, 0).UTC(),
+			IdleTTL:     time.Duration(rec.IdleTTLSec) * time.Second,
+		}
+		m.mu.Lock()
+		m.sessions[tokenHash] = s
+		m.mu.Unlock()
+	}
+
+	if s == nil {
+		return nil, false
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s, ok := m.sessions[token]
-	if !ok {
+	// Re-check map entry in case it was concurrently deleted/revoked.
+	cur, exists := m.sessions[tokenHash]
+	if !exists {
 		return nil, false
 	}
-	if now.Sub(s.LastSeen) > sessionIdleTTL || now.Sub(s.CreatedAt) > sessionMaxTTL {
-		delete(m.sessions, token)
+	if !now.Before(cur.ExpiresAt) || (cur.IdleTTL > 0 && now.Sub(cur.LastSeen) > cur.IdleTTL) {
+		delete(m.sessions, tokenHash)
+		if m.store != nil {
+			_ = m.store.DeleteSession(tokenHash)
+		}
 		return nil, false
 	}
-	s.LastSeen = now
-	return s, true
+	cur.LastSeen = now
+	if m.store != nil && now.Sub(cur.LastTouchDB) >= sessionTouchInterval {
+		if err := m.store.TouchSession(tokenHash, now.Unix()); err == nil {
+			cur.LastTouchDB = now
+		}
+	}
+	cp := *cur
+	return &cp, true
 }
 
 func (m *sessionManager) delete(token string) {
+	if token == "" {
+		return
+	}
+	tokenHash := hashSessionToken(token)
 	m.mu.Lock()
-	delete(m.sessions, token)
+	delete(m.sessions, tokenHash)
 	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.DeleteSession(tokenHash)
+	}
 }
 
-func (m *sessionManager) revokeAllExcept(keepToken string) {
+func (m *sessionManager) revokeAllExcept(keepTokenHash string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	for tok := range m.sessions {
-		if tok != keepToken {
-			delete(m.sessions, tok)
+	for h := range m.sessions {
+		if h != keepTokenHash {
+			delete(m.sessions, h)
 		}
 	}
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.DeleteSessionsExcept(keepTokenHash)
+	}
+}
+
+func (m *sessionManager) updateIdleTTL(idleTTL time.Duration) {
+	if idleTTL < 0 {
+		idleTTL = 0
+	}
+	m.mu.Lock()
+	for _, s := range m.sessions {
+		s.IdleTTL = idleTTL
+	}
+	m.mu.Unlock()
+	if m.store != nil {
+		_ = m.store.UpdateSessionsIdleTTL(int64(idleTTL.Seconds()))
+	}
+}
+
+func (m *sessionManager) countActive() int {
+	now := time.Now().UTC()
+	if m.store != nil {
+		_ = m.store.PruneExpiredSessions(now.Unix())
+		if n, err := m.store.CountActiveSessions(now.Unix()); err == nil {
+			return n
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for h, s := range m.sessions {
+		if !now.Before(s.ExpiresAt) || (s.IdleTTL > 0 && now.Sub(s.LastSeen) > s.IdleTTL) {
+			delete(m.sessions, h)
+			continue
+		}
+		count++
+	}
+	return count
 }
 
 // checkAndMarkTOTPStep prevents replaying the same 6-digit TOTP code within its time step.

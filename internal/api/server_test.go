@@ -409,3 +409,173 @@ func TestVPSHubModeSetupSyncAndSwitchBackToZeroKnowledge(t *testing.T) {
 		t.Fatalf("expected 409 on /api/hub/flows in zero_knowledge mode, got %d", rr.Code)
 	}
 }
+
+func TestPersistentSessionSurvivesRestartAndPolicyControls(t *testing.T) {
+	srv, st, eng := newTestServer(t, nil)
+	remote := "203.0.113.30:45678"
+
+	rr := doReq(srv, http.MethodPost, "/api/setup/init", remote, map[string]string{"username": "admin"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("setup/init failed: %d", rr.Code)
+	}
+	var initResp struct {
+		SetupToken string `json:"setupToken"`
+		TOTPSecret string `json:"totpSecret"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &initResp)
+	code, _ := crypto.GenerateTOTPCode(initResp.TOTPSecret, time.Now())
+
+	rr = doReq(srv, http.MethodPost, "/api/setup/complete", remote, map[string]any{
+		"setupToken": initResp.SetupToken,
+		"username":   "admin",
+		"password":   "StrongAdminPass!2026",
+		"totpCode":   code,
+		"initialVault": map[string]any{
+			"ciphertext": "ZW5jcnlwdGVk",
+			"iv":         "MTIzNDU2Nzg5MDEy",
+			"salt":       "c2FsdA==",
+			"iterations": 600000,
+		},
+	}, nil)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup/complete failed: %d %s", rr.Code, rr.Body.String())
+	}
+	var setupOut struct {
+		RecoveryCodes []string `json:"recoveryCodes"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &setupOut)
+
+	// Login #1 with explicit 2-hour session duration
+	rr = doReq(srv, http.MethodPost, "/api/auth/login", remote, map[string]any{
+		"username":           "admin",
+		"password":           "StrongAdminPass!2026",
+		"recoveryCode":       setupOut.RecoveryCodes[0],
+		"sessionDurationSec": 7200,
+	}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login #1 failed: %d %s", rr.Code, rr.Body.String())
+	}
+	cookies1 := rr.Result().Cookies()
+	if len(cookies1) == 0 {
+		t.Fatalf("expected session cookie on login")
+	}
+	if cookies1[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected SameSiteLaxMode, got %v", cookies1[0].SameSite)
+	}
+	if cookies1[0].MaxAge < 7100 || cookies1[0].MaxAge > 7200 {
+		t.Fatalf("expected MaxAge around 7200, got %d", cookies1[0].MaxAge)
+	}
+
+	// Simulate VPS restart: construct a brand new Server sharing the same SQLite store
+	fakeDist := fstest.MapFS{
+		"web/dist/index.html": {Data: []byte("<html><head></head><body>OK</body></html>")},
+	}
+	cfg := &config.Config{
+		ListenAddr:     ":8443",
+		DataDir:        t.TempDir(),
+		BlockLocalhost: true,
+		RelayBindIP:    "127.0.0.1",
+		RelayPortMin:   52000,
+		RelayPortMax:   52200,
+	}
+	restartedSrv, err := NewServer(cfg, st, eng, fakeDist, "AABBCCDD")
+	if err != nil {
+		t.Fatalf("NewServer restart failed: %v", err)
+	}
+
+	rr = doReq(restartedSrv, http.MethodGet, "/api/status", remote, nil, cookies1)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/status after restart failed: %d", rr.Code)
+	}
+	var stOut struct {
+		Authenticated bool `json:"authenticated"`
+		Session       struct {
+			ExpiresAt    string `json:"expiresAt"`
+			RemainingSec int64  `json:"remainingSec"`
+			ActiveCount  int    `json:"activeCount"`
+		} `json:"session"`
+		SessionPolicy struct {
+			DefaultMaxTTLSec int64 `json:"defaultMaxTtlSec"`
+		} `json:"sessionPolicy"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &stOut)
+	if !stOut.Authenticated || stOut.Session.ExpiresAt == "" || stOut.Session.RemainingSec <= 0 {
+		t.Fatalf("expected authenticated session surviving restart, got %+v", stOut)
+	}
+	if stOut.SessionPolicy.DefaultMaxTTLSec != store.DefaultSessionMaxTTLSec {
+		t.Fatalf("unexpected default session policy: %+v", stOut.SessionPolicy)
+	}
+
+	// Update session policy (valid + invalid)
+	rr = doReq(restartedSrv, http.MethodPut, "/api/security/session-policy", remote, map[string]any{
+		"defaultMaxTtlSec": 60,
+		"idleTtlSec":       0,
+	}, cookies1)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid session policy, got %d", rr.Code)
+	}
+	rr = doReq(restartedSrv, http.MethodPut, "/api/security/session-policy", remote, map[string]any{
+		"defaultMaxTtlSec": 7 * 86400,
+		"idleTtlSec":       3600,
+	}, cookies1)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid session policy, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// Login #2 so we can test revoke-others
+	rr = doReq(restartedSrv, http.MethodPost, "/api/auth/login", remote, map[string]any{
+		"username":     "admin",
+		"password":     "StrongAdminPass!2026",
+		"recoveryCode": setupOut.RecoveryCodes[1],
+	}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login #2 failed: %d", rr.Code)
+	}
+	cookies2 := rr.Result().Cookies()
+
+	// Revoke others from session #1 -> session #2 must fail with 401
+	rr = doReq(restartedSrv, http.MethodPost, "/api/auth/sessions/revoke-others", remote, nil, cookies1)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("revoke-others failed: %d %s", rr.Code, rr.Body.String())
+	}
+	rr = doReq(restartedSrv, http.MethodGet, "/api/vault", remote, nil, cookies2)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked session #2, got %d", rr.Code)
+	}
+	rr = doReq(restartedSrv, http.MethodGet, "/api/vault", remote, nil, cookies1)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for kept session #1, got %d", rr.Code)
+	}
+
+	// Expired session inserted directly into SQLite must be rejected and pruned
+	expTok := "expired-raw-token-for-test"
+	expHash := hashSessionToken(expTok)
+	past := time.Now().Unix() - 120
+	_ = st.CreateSession(store.SessionRecord{
+		TokenHash: expHash, Username: "admin", CreatedAt: past - 3600, LastSeen: past, ExpiresAt: past,
+	})
+	rr = doReq(restartedSrv, http.MethodGet, "/api/status", remote, nil, []*http.Cookie{
+		{Name: sessionCookieName, Value: expTok},
+	})
+	var expOut struct {
+		Authenticated bool `json:"authenticated"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &expOut)
+	if expOut.Authenticated {
+		t.Fatalf("expected expired session rejected")
+	}
+	if _, err := st.GetSession(expHash); err != store.ErrNotFound {
+		t.Fatalf("expected expired session pruned from DB, got err=%v", err)
+	}
+
+	// Logout on restartedSrv invalidates cookie even on another fresh Server instance
+	rr = doReq(restartedSrv, http.MethodPost, "/api/auth/logout", remote, nil, cookies1)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("logout failed: %d", rr.Code)
+	}
+	restartedSrv2, _ := NewServer(cfg, st, eng, fakeDist, "AABBCCDD")
+	rr = doReq(restartedSrv2, http.MethodGet, "/api/vault", remote, nil, cookies1)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout on fresh server, got %d", rr.Code)
+	}
+}

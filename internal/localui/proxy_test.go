@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -99,5 +100,26 @@ func TestLocalMikroTikAPIOriginGuardAndTestEndpoint(t *testing.T) {
 	h.ServeHTTP(rrConnBad, reqConnBad)
 	if rrConnBad.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for cross-origin connections call, got %d", rrConnBad.Code)
+	}
+}
+
+func TestRewriteLoopbackCookiePreservesExpiryAndSameSite(t *testing.T) {
+	raw := "wgp_session=abc; Path=/p-secret/; Expires=Fri, 25 Dec 2026 08:00:00 GMT; Max-Age=86400; HttpOnly; Secure; SameSite=Lax"
+	got := rewriteLoopbackCookie(raw)
+
+	if strings.Contains(strings.ToLower(got), "; secure") {
+		t.Fatalf("expected Secure attribute stripped, got %q", got)
+	}
+	for _, want := range []string{
+		"wgp_session=abc",
+		"Path=/",
+		"Expires=Fri, 25 Dec 2026 08:00:00 GMT",
+		"Max-Age=86400",
+		"HttpOnly",
+		"SameSite=Lax",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in rewritten cookie %q", want, got)
+		}
 	}
 }

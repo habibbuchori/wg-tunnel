@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -11,11 +12,13 @@ import {
   Server,
   ShieldCheck,
   Terminal,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useApp } from '../context/AppContext';
+import { formatRemainingDuration, isValidQuickPin } from '../crypto/quickUnlock';
 import { isValidIPv4CIDR } from '../generators/networkUtils';
 import type { ArchitectureMode, AuditLogEntry, EncryptedVaultPayload } from '../types/vault';
 
@@ -27,12 +30,38 @@ export function SettingsPage() {
     architectureMode,
     hubStatus,
     portRange,
+    sessionRemainingSec,
+    vaultAutoLockMinutes,
+    quickUnlock,
+    refreshStatus,
     saveVault,
     changeMasterPassphrase,
+    setupQuickUnlockPin,
+    clearQuickUnlockPin,
     exportEncryptedBackup,
     importEncryptedBackup,
     switchArchitectureMode,
   } = useApp();
+
+  const [sessionDefaultSec, setSessionDefaultSec] = useState<number>(
+    status?.sessionPolicy?.defaultMaxTtlSec ?? 24 * 3600,
+  );
+  const [sessionIdleSec, setSessionIdleSec] = useState<number>(
+    status?.sessionPolicy?.idleTtlSec ?? 0,
+  );
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyMsg, setPolicyMsg] = useState<string | null>(null);
+  const [policyErr, setPolicyErr] = useState<string | null>(null);
+  const [autoLockMinInput, setAutoLockMinInput] = useState<number>(vaultAutoLockMinutes);
+  const [autoLockMsg, setAutoLockMsg] = useState<string | null>(null);
+
+  const [pinInput, setPinInput] = useState('');
+  const [pinConfirm, setPinConfirm] = useState('');
+  const [pinTtlSec, setPinTtlSec] = useState<number>(0);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinMsg, setPinMsg] = useState<string | null>(null);
+  const [pinErr, setPinErr] = useState<string | null>(null);
+  const [revokingOthers, setRevokingOthers] = useState(false);
 
   const [pendingMode, setPendingMode] = useState<ArchitectureMode | null>(null);
   const [modeHubPort, setModeHubPort] = useState<number>(portRange.min || 40000);
@@ -84,6 +113,17 @@ export function SettingsPage() {
     void loadAudit();
   }, []);
 
+  useEffect(() => {
+    if (status?.sessionPolicy) {
+      setSessionDefaultSec(status.sessionPolicy.defaultMaxTtlSec);
+      setSessionIdleSec(status.sessionPolicy.idleTtlSec);
+    }
+  }, [status?.sessionPolicy]);
+
+  useEffect(() => {
+    setAutoLockMinInput(vaultAutoLockMinutes);
+  }, [vaultAutoLockMinutes]);
+
   if (!vault || !status) return null;
 
   const localUICmd = `wg-panel local-ui --remote https://${vault.settings.vpsPublicHost || '<VPS_PUBLIC_IP>'}:8443${runtime.basePath} --pin-sha256 ${status.security.certFingerprintSha256}`;
@@ -99,6 +139,7 @@ export function SettingsPage() {
     try {
       await saveVault((draft) => {
         draft.settings = {
+          ...draft.settings,
           vpsPublicHost: vpsPublicHost.trim(),
           vpnCidr: vpnCidr.trim(),
           defaultDns: defaultDns.trim(),
@@ -109,6 +150,84 @@ export function SettingsPage() {
       setNetMsg('Pengaturan jaringan berhasil dienkripsi & disimpan.');
     } catch (err) {
       setNetErr(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.');
+    }
+  };
+
+  const handleSaveSessionPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPolicySaving(true);
+    setPolicyMsg(null);
+    setPolicyErr(null);
+    try {
+      await apiClient.updateSessionPolicy({
+        defaultMaxTtlSec: sessionDefaultSec,
+        idleTtlSec: sessionIdleSec,
+      });
+      await refreshStatus();
+      setPolicyMsg('Kebijakan batas waktu sesi server berhasil diperbarui.');
+      void loadAudit();
+    } catch (err) {
+      setPolicyErr(err instanceof Error ? err.message : 'Gagal menyimpan kebijakan sesi.');
+    } finally {
+      setPolicySaving(false);
+    }
+  };
+
+  const handleRevokeOthers = async () => {
+    setRevokingOthers(true);
+    setPolicyMsg(null);
+    setPolicyErr(null);
+    try {
+      await apiClient.revokeOtherSessions();
+      await refreshStatus();
+      setPolicyMsg('Semua sesi login lain di perangkat/browser berbeda telah dicabut.');
+      void loadAudit();
+    } catch (err) {
+      setPolicyErr(err instanceof Error ? err.message : 'Gagal mencabut sesi lain.');
+    } finally {
+      setRevokingOthers(false);
+    }
+  };
+
+  const handleSaveAutoLock = async () => {
+    setAutoLockMsg(null);
+    setPolicyErr(null);
+    try {
+      await saveVault((draft) => {
+        draft.settings = {
+          ...draft.settings,
+          vaultAutoLockMinutes: autoLockMinInput,
+        };
+        return draft;
+      });
+      setAutoLockMsg(`Auto-lock Vault diatur ke ${autoLockMinInput} menit tidak aktif.`);
+    } catch (err) {
+      setPolicyErr(err instanceof Error ? err.message : 'Gagal menyimpan auto-lock Vault.');
+    }
+  };
+
+  const handleSaveQuickPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinMsg(null);
+    setPinErr(null);
+    if (!isValidQuickPin(pinInput)) {
+      setPinErr('PIN Unlock harus tepat 6 digit angka.');
+      return;
+    }
+    if (pinInput !== pinConfirm) {
+      setPinErr('Konfirmasi PIN Unlock tidak cocok.');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      await setupQuickUnlockPin(pinInput, pinTtlSec);
+      setPinInput('');
+      setPinConfirm('');
+      setPinMsg('PIN Unlock 6 digit berhasil diaktifkan di browser ini.');
+    } catch (err) {
+      setPinErr(err instanceof Error ? err.message : 'Gagal menyimpan PIN Unlock.');
+    } finally {
+      setPinBusy(false);
     }
   };
 
@@ -361,6 +480,215 @@ export function SettingsPage() {
             </span>
           </div>
         )}
+      </div>
+
+      {/* Session Lifetime, Vault Auto-Lock & Quick Unlock PIN */}
+      <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h3 className="text-sm font-medium text-zinc-100">
+                Sesi Login, Batas Waktu &amp; Quick Unlock PIN
+              </h3>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Sesi login disimpan sebagai hash SHA-256 di SQLite sehingga tahan refresh &amp; restart VPS.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="px-2.5 py-1 rounded-full bg-zinc-950 border border-zinc-800 text-zinc-300 font-mono">
+              Sisa sesi: {sessionRemainingSec !== null ? formatRemainingDuration(sessionRemainingSec) : '-'}
+              {status.session?.activeCount ? ` · ${status.session.activeCount} sesi aktif` : ''}
+            </span>
+            <button
+              type="button"
+              disabled={revokingOthers}
+              onClick={() => void handleRevokeOthers()}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700/80 cursor-pointer disabled:opacity-50"
+            >
+              {revokingOthers ? 'Mencabut...' : 'Cabut Sesi Lain'}
+            </button>
+          </div>
+        </div>
+
+        {policyErr && (
+          <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2.5 rounded-lg">
+            {policyErr}
+          </p>
+        )}
+        {policyMsg && (
+          <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-lg">
+            {policyMsg}
+          </p>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Server Session Policy + Vault Auto-Lock */}
+          <div className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-4">
+            <form onSubmit={handleSaveSessionPolicy} className="space-y-3">
+              <h4 className="text-xs font-semibold text-zinc-200">Kebijakan Batas Waktu Sesi (Server)</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Default Sesi Login</label>
+                  <select
+                    value={sessionDefaultSec}
+                    onChange={(e) => setSessionDefaultSec(Number(e.target.value))}
+                    className={inputCls}
+                  >
+                    <option value={4 * 3600}>4 jam</option>
+                    <option value={12 * 3600}>12 jam</option>
+                    <option value={24 * 3600}>1 hari (24 jam)</option>
+                    <option value={7 * 86400}>7 hari</option>
+                    <option value={30 * 86400}>30 hari</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">Idle Timeout Server</label>
+                  <select
+                    value={sessionIdleSec}
+                    onChange={(e) => setSessionIdleSec(Number(e.target.value))}
+                    className={inputCls}
+                  >
+                    <option value={0}>Nonaktif (ikuti batas sesi)</option>
+                    <option value={3600}>1 jam</option>
+                    <option value={4 * 3600}>4 jam</option>
+                    <option value={12 * 3600}>12 jam</option>
+                    <option value={24 * 3600}>24 jam</option>
+                    <option value={7 * 86400}>7 hari</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={policySaving}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80 cursor-pointer disabled:opacity-50"
+              >
+                {policySaving ? 'Menyimpan...' : 'Simpan Kebijakan Sesi'}
+              </button>
+            </form>
+
+            <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+              <h4 className="text-xs font-semibold text-zinc-200">Auto-Lock Vault (Inaktivitas Browser)</h4>
+              {autoLockMsg && <p className="text-[11px] text-emerald-300">{autoLockMsg}</p>}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={autoLockMinInput}
+                  onChange={(e) => setAutoLockMinInput(Number(e.target.value))}
+                  className="flex-1 min-w-[160px] px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-zinc-100 focus:outline-none focus:border-zinc-600"
+                >
+                  <option value={5}>5 menit</option>
+                  <option value={15}>15 menit (default)</option>
+                  <option value={30}>30 menit</option>
+                  <option value={60}>1 jam</option>
+                  <option value={120}>2 jam</option>
+                  <option value={240}>4 jam</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveAutoLock()}
+                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  Simpan Auto-Lock
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                Saat terkunci karena idle atau refresh, sesi login tetap aktif sehingga cukup buka kembali dengan PIN/Master Passphrase.
+              </p>
+            </div>
+          </div>
+
+          {/* Local Browser Quick Unlock PIN */}
+          <div className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-semibold text-zinc-200">Quick Unlock PIN (6 Digit · Browser Ini)</h4>
+              {quickUnlock.enabled ? (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium">
+                  Aktif
+                  {quickUnlock.expiresAt != null
+                    ? ` · ${formatRemainingDuration(Math.max(0, Math.floor((quickUnlock.expiresAt - Date.now()) / 1000)))}`
+                    : ''}
+                </span>
+              ) : (
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
+                  Nonaktif
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Membungkus Master Passphrase secara lokal di browser dengan PBKDF2-SHA256 + AES-256-GCM. Otomatis terhapus saat kedaluwarsa, logout, ganti Master Passphrase, atau 5× salah.
+            </p>
+            {pinErr && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 p-2 rounded-lg">
+                {pinErr}
+              </p>
+            )}
+            {pinMsg && (
+              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 p-2 rounded-lg">
+                {pinMsg}
+              </p>
+            )}
+            <form onSubmit={handleSaveQuickPin} className="space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  placeholder="PIN 6 digit"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className={`${inputCls} text-center font-mono tracking-[0.25em]`}
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  placeholder="Ulangi PIN"
+                  value={pinConfirm}
+                  onChange={(e) => setPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className={`${inputCls} text-center font-mono tracking-[0.25em]`}
+                />
+              </div>
+              <select
+                value={pinTtlSec}
+                onChange={(e) => setPinTtlSec(Number(e.target.value))}
+                className={inputCls}
+              >
+                <option value={0}>Batas waktu: Ikuti sisa sesi login</option>
+                <option value={4 * 3600}>Batas waktu: 4 jam</option>
+                <option value={12 * 3600}>Batas waktu: 12 jam</option>
+                <option value={24 * 3600}>Batas waktu: 1 hari (24 jam)</option>
+                <option value={7 * 86400}>Batas waktu: 7 hari</option>
+              </select>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="submit"
+                  disabled={pinBusy}
+                  className="px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                >
+                  {pinBusy ? 'Mengenkripsi...' : quickUnlock.enabled ? 'Perbarui PIN' : 'Aktifkan PIN'}
+                </button>
+                {quickUnlock.enabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearQuickUnlockPin();
+                      setPinMsg('PIN Unlock lokal di browser ini telah dihapus.');
+                      setPinErr(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-rose-500/15 text-zinc-300 hover:text-rose-300 border border-zinc-700/80 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus PIN
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
       </div>
 
       {/* Security Posture & Local Offline UI */}

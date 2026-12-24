@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyVault } from '../types/vault';
 import { base64ToBytes, bytesToBase64, decryptVault, encryptVault } from './vaultCrypto';
 import {
+  createQuickUnlockRecord,
+  isValidQuickPin,
+  QuickUnlockError,
+  unwrapQuickUnlockRecord,
+} from './quickUnlock';
+import {
   derivePublicKey,
   generatePresharedKey,
   generateWireGuardKeypair,
@@ -84,5 +90,58 @@ describe('Zero-Knowledge Vault AES-256-GCM Encryption', () => {
     rawCt[0] ^= 0xff;
     const tampered = { ...enc1, ciphertext: bytesToBase64(rawCt) };
     await expect(decryptVault(tampered, 'MasterSecret#2026')).rejects.toThrow();
+  });
+});
+
+describe('Quick Unlock 6-Digit PIN Wrapping (Client-Side)', () => {
+  it('round-trips Master Passphrase and enforces PIN format, expiry, salt binding, and lockout', async () => {
+    expect(isValidQuickPin('123456')).toBe(true);
+    expect(isValidQuickPin('12345')).toBe(false);
+    expect(isValidQuickPin('12345a')).toBe(false);
+
+    const now = Date.now();
+    const rec = await createQuickUnlockRecord({
+      passphrase: 'MasterSecret#2026',
+      pin: '482910',
+      username: 'admin',
+      vaultSalt: 'salt-v1',
+      expiresAt: now + 3600_000,
+      iterations: 50_000,
+    });
+
+    expect(rec.ciphertext).not.toContain('MasterSecret#2026');
+    const recovered = await unwrapQuickUnlockRecord(rec, '482910', 'salt-v1', now);
+    expect(recovered).toBe('MasterSecret#2026');
+
+    await expect(
+      createQuickUnlockRecord({
+        passphrase: 'MasterSecret#2026',
+        pin: '12ab',
+        username: 'admin',
+        vaultSalt: 'salt-v1',
+        expiresAt: now + 3600_000,
+        iterations: 50_000,
+      }),
+    ).rejects.toMatchObject({ name: 'QuickUnlockError', code: 'invalid_pin' });
+
+    await expect(
+      unwrapQuickUnlockRecord(rec, '999999', 'salt-v1', now),
+    ).rejects.toMatchObject({ name: 'QuickUnlockError', code: 'wrong_pin', remainingAttempts: 4 });
+
+    await expect(
+      unwrapQuickUnlockRecord(rec, '482910', 'salt-v1', now + 3600_001),
+    ).rejects.toMatchObject({ name: 'QuickUnlockError', code: 'expired' });
+
+    await expect(
+      unwrapQuickUnlockRecord(rec, '482910', 'salt-v2', now),
+    ).rejects.toMatchObject({ name: 'QuickUnlockError', code: 'vault_salt_mismatch' });
+
+    const lockedRec = { ...rec, failedAttempts: rec.maxAttempts };
+    await expect(
+      unwrapQuickUnlockRecord(lockedRec, '482910', 'salt-v1', now),
+    ).rejects.toBeInstanceOf(QuickUnlockError);
+    await expect(
+      unwrapQuickUnlockRecord(lockedRec, '482910', 'salt-v1', now),
+    ).rejects.toMatchObject({ code: 'locked_out' });
   });
 });

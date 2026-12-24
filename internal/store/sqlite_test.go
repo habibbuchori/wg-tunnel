@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestSQLiteSetupVaultAndOptimisticLock(t *testing.T) {
@@ -318,5 +319,120 @@ func TestHubTrafficFlowsUpsertQueryPruneAndClear(t *testing.T) {
 	afterClear, _ := s.QueryHubFlows(0, HubFlowFilter{})
 	if len(afterClear) != 0 {
 		t.Fatalf("expected 0 flows after ClearVPSHubState, got %d", len(afterClear))
+	}
+}
+
+func TestAdminSessionsAndSessionPolicy(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer s.Close()
+
+	// Default policy
+	pol, err := s.GetSessionPolicy()
+	if err != nil || pol.DefaultMaxTTLSec != DefaultSessionMaxTTLSec || pol.IdleTTLSec != 0 {
+		t.Fatalf("unexpected default policy: %+v err=%v", pol, err)
+	}
+
+	// Validation rejects out-of-range values
+	if err := s.SetSessionPolicy(SessionPolicy{DefaultMaxTTLSec: 60, IdleTTLSec: 0}); err == nil {
+		t.Fatalf("expected error for too-short DefaultMaxTTLSec")
+	}
+	if err := s.SetSessionPolicy(SessionPolicy{DefaultMaxTTLSec: 7200, IdleTTLSec: 300}); err == nil {
+		t.Fatalf("expected error for invalid IdleTTLSec")
+	}
+
+	// Valid policy persists
+	wantPol := SessionPolicy{DefaultMaxTTLSec: 7 * 86400, IdleTTLSec: 3600}
+	if err := s.SetSessionPolicy(wantPol); err != nil {
+		t.Fatalf("SetSessionPolicy failed: %v", err)
+	}
+	gotPol, err := s.GetSessionPolicy()
+	if err != nil || gotPol != wantPol {
+		t.Fatalf("expected policy %+v, got %+v err=%v", wantPol, gotPol, err)
+	}
+
+	// Create, read, touch, count, prune, revoke-except, delete
+	now := time.Now().Unix()
+	if err := s.CreateSession(SessionRecord{
+		TokenHash: "hash-keep", Username: "admin", CreatedAt: now, LastSeen: now, ExpiresAt: now + 3600, IdleTTLSec: 0,
+	}); err != nil {
+		t.Fatalf("CreateSession keep failed: %v", err)
+	}
+	if err := s.CreateSession(SessionRecord{
+		TokenHash: "hash-other", Username: "admin", CreatedAt: now, LastSeen: now, ExpiresAt: now + 3600, IdleTTLSec: 0,
+	}); err != nil {
+		t.Fatalf("CreateSession other failed: %v", err)
+	}
+	if err := s.CreateSession(SessionRecord{
+		TokenHash: "hash-expired", Username: "admin", CreatedAt: now - 7200, LastSeen: now - 7200, ExpiresAt: now - 60, IdleTTLSec: 0,
+	}); err != nil {
+		t.Fatalf("CreateSession expired failed: %v", err)
+	}
+	if err := s.CreateSession(SessionRecord{
+		TokenHash: "hash-idle", Username: "admin", CreatedAt: now - 3600, LastSeen: now - 2000, ExpiresAt: now + 3600, IdleTTLSec: 900,
+	}); err != nil {
+		t.Fatalf("CreateSession idle failed: %v", err)
+	}
+
+	if err := s.TouchSession("hash-keep", now+10); err != nil {
+		t.Fatalf("TouchSession failed: %v", err)
+	}
+	rec, err := s.GetSession("hash-keep")
+	if err != nil || rec.LastSeen != now+10 || rec.Username != "admin" {
+		t.Fatalf("unexpected touched session: %+v err=%v", rec, err)
+	}
+
+	cnt, err := s.CountActiveSessions(now + 10)
+	if err != nil || cnt != 2 {
+		t.Fatalf("expected 2 active sessions, got %d err=%v", cnt, err)
+	}
+
+	if err := s.PruneExpiredSessions(now + 10); err != nil {
+		t.Fatalf("PruneExpiredSessions failed: %v", err)
+	}
+	if _, err := s.GetSession("hash-expired"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected expired session pruned, got err=%v", err)
+	}
+	if _, err := s.GetSession("hash-idle"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected idle session pruned, got err=%v", err)
+	}
+
+	if err := s.UpdateSessionsIdleTTL(1800); err != nil {
+		t.Fatalf("UpdateSessionsIdleTTL failed: %v", err)
+	}
+	rec, _ = s.GetSession("hash-keep")
+	if rec.IdleTTLSec != 1800 {
+		t.Fatalf("expected updated idle_ttl_sec=1800, got %d", rec.IdleTTLSec)
+	}
+
+	if err := s.DeleteSessionsExcept("hash-keep"); err != nil {
+		t.Fatalf("DeleteSessionsExcept failed: %v", err)
+	}
+	if _, err := s.GetSession("hash-other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected hash-other revoked, got err=%v", err)
+	}
+	if _, err := s.GetSession("hash-keep"); err != nil {
+		t.Fatalf("expected hash-keep preserved, got err=%v", err)
+	}
+
+	if err := s.DeleteSession("hash-keep"); err != nil {
+		t.Fatalf("DeleteSession failed: %v", err)
+	}
+	if _, err := s.GetSession("hash-keep"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected hash-keep deleted, got err=%v", err)
+	}
+
+	// Verify DeleteAllSessions
+	_ = s.CreateSession(SessionRecord{
+		TokenHash: "hash-all", Username: "admin", CreatedAt: now, LastSeen: now, ExpiresAt: now + 3600,
+	})
+	if err := s.DeleteAllSessions(); err != nil {
+		t.Fatalf("DeleteAllSessions failed: %v", err)
+	}
+	cnt, _ = s.CountActiveSessions(now)
+	if cnt != 0 {
+		t.Fatalf("expected 0 sessions after DeleteAllSessions, got %d", cnt)
 	}
 }
